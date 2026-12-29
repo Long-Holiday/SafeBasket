@@ -1,5 +1,5 @@
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 
 import httpx
 import pytest
@@ -9,6 +9,7 @@ from openai import OpenAI
 from safebasket.cli import ROOT, process
 from safebasket.contracts.event import Source
 from safebasket.extract.deepseek_client import DeepSeek, Unavailable, parse_result
+from safebasket.extract.evidence import event_dates
 from safebasket.extract.prefilter import Rules, cluster
 from safebasket.ingest.news import collect, download
 from safebasket.state.deduplicator import activate, aggregate
@@ -89,6 +90,66 @@ def test_evidence_gates(alert, article, refs, now):
         "reject_reason": "辟谣",
     }
     assert parse_result(json.dumps(rejection), article, now.date(), refs[0]) is None
+
+
+def test_article_dates_distinguish_coverage_from_enforcement(article):
+    article.title = "市监部门通报蔬菜抽检情况"
+    article.body = (
+        "新华社12月29日电（记者）近日一批蔬菜超标。12月28日，市监局发布情况通报。"
+        "12月27日，市领导约谈涉事企业。12月22日召开会议，次日凌晨现场查获。"
+    )
+    assert event_dates(article) == {date(2026, 12, 23)}
+    article.source.published_at = date(2027, 1, 2)
+    article.body = "十二月三十一日查获猪肉，次日查封。昨天另有一批下架。"
+    assert event_dates(article) == {date(2026, 12, 31), date(2027, 1, 1)}
+
+
+def test_grounding_county_destinations_control_and_weight(article, alert, refs, now):
+    article.title = "通许县冷库查获问题冻肉"
+    article.body = (
+        "12月24日，通许县查获问题冻肉共96000斤。该批肉已发往太原，未流入长春。"
+        "当地产品主要销往上海。12月26日，市监部门约谈负责人，尚未召回。"
+    )
+    alert.origin_location = refs[0]["410200"].location()
+    alert.explicit_destinations.append(refs[0]["310000"].location())
+    event = parse_result(alert.model_dump_json(), article, now.date(), refs[0])
+    assert event.origin_location.adcode == "410200"
+    assert [d.adcode for d in event.explicit_destinations] == ["140100"]
+    assert not event.is_seized_or_recalled and event.exposure_or_seizure_date is None
+    assert event.involved_volume_kg == 48000
+    article.body = "12月24日，通许县冷库查获问题肉，追回540公斤，另查扣225公斤。"
+    alert.involved_volume_kg = 765
+    event = parse_result(alert.model_dump_json(), article, now.date(), refs[0])
+    assert event.involved_volume_kg is None and not event.explicit_destinations
+    article.title = "鼓楼区冷库查获问题肉"
+    article.body = "12月24日，鼓楼区冷库查获问题肉。"
+    assert parse_result(alert.model_dump_json(), article, now.date(), refs[0]) is None
+    article.title = "通许县通报"
+    article.body = "近日，通许县通报抽检不合格。"
+    alert.incident_date = now.date()
+    alert.is_seized_or_recalled = False
+    alert.exposure_or_seizure_date = None
+    assert parse_result(alert.model_dump_json(), article, now.date(), refs[0]) is None
+
+
+def test_cluster_and_aggregate_keep_distinct_batches_and_products(article, report, now):
+    first = article.model_copy(update={"title": "哈尔滨市场蔬菜抽检超标，批号A103"})
+    other = article.model_copy(deep=True)
+    other.title = "哈尔滨市场蔬菜抽检超标，批号A104"
+    other.source.url = "https://example.org/other"
+    rules = Rules.model_validate(yaml.safe_load((ROOT / "data_ref/rss_queries.yaml").read_bytes()))
+    assert len(cluster([first, other], set(), rules, now)) == 2
+    report.title_concise = "哈尔滨市场蔬菜抽检超标"
+    report.food_categories = ["leafy_veg"]
+    report.specific_foods = ["菠菜"]
+    second = report.model_copy(update={"media_sources": [other.source], "specific_foods": ["生菜"]})
+    events = aggregate([], [report, second], set(), now.date(), lambda _: False)
+    assert sorted(e.specific_foods for e in events) == [["生菜"], ["菠菜"]]
+    report.batch_id = "A103"
+    second.batch_id = "A104"
+    second.specific_foods = ["菠菜"]
+    events = aggregate([], [report, second, report], set(), now.date(), lambda _: False)
+    assert {e.batch_id for e in events} == {"A103", "A104"}
 
 
 def test_retry_budget_and_queue(monkeypatch, refs, now, alert, article):

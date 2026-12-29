@@ -34,7 +34,10 @@ def article(alert, now):
             url="https://example.org/1?utm_medium=abc#source",
         ),
         timestamp=now,
-        snippet=alert.plain_summary_for_elderly,
+        snippet=(
+            f"{alert.incident_date}，{alert.plain_summary_for_elderly}"
+            f"{alert.exposure_or_seizure_date}查封了涉事冷库。"
+        ),
     )
 
 

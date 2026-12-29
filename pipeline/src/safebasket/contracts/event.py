@@ -19,6 +19,15 @@ from .reference import Contract, Food, Level, Location, Text, Unit
 CST = timezone(timedelta(hours=8))
 
 
+def batch_number(text: str) -> str | None:
+    matches = set(
+        re.findall(
+            r"(?:批次号|批号|批次[:：])\s*[为是:：]?\s*([A-Z0-9][A-Z0-9_-]{2,})", text.upper()
+        )
+    )
+    return matches.pop() if len(matches) == 1 else None
+
+
 def clean_url(url: str) -> str:
     parsed = HttpUrl(url)
     if parsed.username or parsed.password:
@@ -65,6 +74,10 @@ class Article(Contract):
     timestamp: AwareDatetime
     snippet: str = Field(max_length=1800)
     body: str = Field(default="", max_length=1800)
+
+    @property
+    def evidence(self) -> str:
+        return f"{self.title}\n{self.body or self.snippet}"
 
 
 class Incident(Contract):
@@ -116,6 +129,16 @@ class Rejected(Contract):
 
 class Report(Incident):
     media_sources: list[Source] = Field(min_length=1)
+    confirmed_no_distribution: StrictBool = False
+    batch_id: Text | None = None
+
+    @model_validator(mode="after")
+    def distribution_consistent(self) -> Self:
+        if self.confirmed_no_distribution and (
+            not self.is_seized_or_recalled or self.explicit_destinations
+        ):
+            raise ValueError("Non-distribution requires control without confirmed destinations")
+        return self
 
 
 class ActiveEvent(Report):

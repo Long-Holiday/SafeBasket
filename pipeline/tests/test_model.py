@@ -4,6 +4,7 @@ import networkx as nx
 import numpy as np
 import pytest
 
+from safebasket.extract.evidence import confirmed_no_distribution
 from safebasket.model.graph_diffusion import Network, bounded_routes
 from safebasket.model.impulse_curve import impulse
 from safebasket.model.risk_fusion import Forecast, fuse, percentages
@@ -64,3 +65,27 @@ def test_ttl_retains_only_significant_tail(report, refs):
     assert aggregate([event], [], set(), today, forecast.significant_today) == [event]
     event.food_categories = ["fresh_pork"]
     assert not aggregate([event], [], set(), today, forecast.significant_today)
+
+
+def test_no_market_exposure_requires_explicit_same_batch_evidence(report, article, refs, now):
+    report.explicit_destinations = []
+    report.specific_foods = ["冻猪排"]
+    article.body = "涉事批次冻猪排全部封存，已作无害化处理，未流入市场。"
+    report.confirmed_no_distribution = confirmed_no_distribution(article, report)
+    event = activate(report)
+    forecast = Forecast(*refs, now.date())
+    assert event.confirmed_no_distribution and not list(forecast.impacts(event))
+    for body in (
+        "涉事冻猪排部分已售，剩余全部封存，未流入市场。",
+        "涉事冻猪排全部封存，防止流入市场。",
+        "同一仓库内的鱼虾已全部封存，未流入市场。",
+    ):
+        article.body = body
+        assert not confirmed_no_distribution(article, report)
+    update = report.model_copy(
+        update={
+            "confirmed_no_distribution": False,
+            "explicit_destinations": [refs[0]["140100"].location()],
+        }
+    )
+    assert list(forecast.impacts(activate(update, event)))

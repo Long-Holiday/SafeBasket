@@ -27,6 +27,7 @@ class City(Location):
     population: PositiveInt | None
     hub: bool
     pinyin: Text
+    counties: tuple[Text, ...] = ()
 
     @property
     def short(self) -> str:

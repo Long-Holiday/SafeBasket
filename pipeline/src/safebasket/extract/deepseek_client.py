@@ -1,15 +1,27 @@
+from __future__ import annotations
+
 import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from openai import APIConnectionError, APIStatusError, OpenAI, OpenAIError
 from pydantic import RootModel, ValidationError
 
 from safebasket.contracts.event import Alert, Article, Incident, Rejected
 from safebasket.contracts.reference import City, Location
+
+from .evidence import (
+    city_mentioned,
+    confirmed_destination,
+    event_dates,
+    supported_volume,
+)
+
+if TYPE_CHECKING:
+    from openai import OpenAI
 
 
 class ExtractionResult(RootModel[Alert | Rejected]):
@@ -24,7 +36,7 @@ L1 单店单摊，L2 地市配送仓或区域批零，L3 大型屠宰场/一级�
 logger = logging.getLogger(__name__)
 
 
-def resolve(raw: dict[str, Any], cities: dict[str, City]) -> Location:
+def resolve(raw: dict[str, Any], cities: dict[str, City]) -> Location | None:
     name = str(raw.get("city", "")).removesuffix("市")
     province = re.sub(
         r"(省|市|维吾尔自治区|回族自治区|壮族自治区|自治区)$", "", str(raw.get("province", ""))
@@ -32,11 +44,10 @@ def resolve(raw: dict[str, Any], cities: dict[str, City]) -> Location:
     matches = [
         c
         for c in cities.values()
-        if c.short == name and (not province or c.province.startswith(province))
+        if (c.short == name or raw.get("city") in c.counties)
+        and (not province or c.province.startswith(province))
     ]
-    if len(matches) != 1:
-        raise ValueError("Invalid origin_location or explicit_destinations city")
-    return matches[0].location()
+    return matches[0].location() if len(matches) == 1 else None
 
 
 def parse_result(
@@ -50,22 +61,26 @@ def parse_result(
             raw.get("explicit_destinations"), list
         ):
             raise ValueError("Missing locations")
-        raw["origin_location"] = resolve(raw["origin_location"], cities)
+        origin = resolve(raw["origin_location"], cities)
+        if not origin:
+            return None
+        city = cities[origin.adcode]
+        if not city_mentioned(city.short, article.evidence) and not any(
+            county in article.evidence for county in city.counties
+        ):
+            return None
+        raw["origin_location"] = origin
         destinations = []
         for dest in raw["explicit_destinations"]:
             if not isinstance(dest, dict):
                 raise ValueError("Invalid destination")
             location = resolve(dest, cities)
-            if location.city.removesuffix("市") in article.title + (
-                article.body or article.snippet
-            ):
-                destinations.append(location)
+            if location and location != origin and location not in destinations:
+                if confirmed_destination(location.city.removesuffix("市"), article.evidence):
+                    destinations.append(location)
         raw["explicit_destinations"] = destinations
     result = ExtractionResult.model_validate(raw).root
     if isinstance(result, Rejected) or result.confidence < 0.5:
-        return None
-    evidence = article.title + (article.body or article.snippet)
-    if result.origin_location.city.removesuffix("市") not in evidence:
         return None
     published = article.source.published_at
     if result.incident_date > min(today, published) or (
@@ -73,19 +88,37 @@ def parse_result(
     ):
         return None
     age = (published - result.incident_date).days
+    dates = event_dates(article)
+    frozen_update = (
+        result.frozen_distribution_newly_confirmed
+        and "frozen_pork" in result.food_categories
+        and bool(result.explicit_destinations)
+        and result.exposure_or_seizure_date is not None
+        and (published - result.exposure_or_seizure_date).days <= 14
+        and result.exposure_or_seizure_date in dates
+    )
+    if result.incident_date not in dates and not frozen_update:
+        return None
+    action_dates = (
+        event_dates(article, control_only=True) if result.is_seized_or_recalled else dates
+    )
+    if result.exposure_or_seizure_date and result.exposure_or_seizure_date not in action_dates:
+        result.exposure_or_seizure_date = None
+        result.is_seized_or_recalled = False
     new_action = (
         result.is_seized_or_recalled
         and result.exposure_or_seizure_date
         and (published - result.exposure_or_seizure_date).days <= 14
     )
     if age > 21 or (age > 14 and not new_action):
-        if not (
-            result.frozen_distribution_newly_confirmed
-            and "frozen_pork" in result.food_categories
-            and result.explicit_destinations
-        ):
+        if not frozen_update:
             return None
         result.food_categories = ["frozen_pork"]
+    if result.involved_volume_kg is not None and not supported_volume(
+        result.involved_volume_kg, article.evidence
+    ):
+        result.involved_volume_kg = None
+        result.volume_tier = "small_under_100kg"
     if not article.body:
         result.confidence = min(result.confidence, 0.70)
     if result.supply_chain_level == "L1" and any(
@@ -113,6 +146,8 @@ class DeepSeek:
         daily_cny: float,
         tokens: int,
         spent: float,
+        record: Callable[[str, bytes, bytes], None] | None = None,
+        as_of_utc: date | None = None,
     ):
         self.client = client
         self.cities = cities
@@ -121,10 +156,14 @@ class DeepSeek:
         self.daily_cny = daily_cny
         self.tokens = tokens
         self.spent = spent
+        self.record = record
+        self.as_of_utc = as_of_utc
         self.next_request = 0.0
         self.failures = 0
 
-    def request(self, message: str) -> str:
+    def request(self, message: str, key: str) -> str:
+        from openai import APIConnectionError, APIStatusError, OpenAIError
+
         reserve = (len((SYSTEM + message).encode()) + 128) * 2.0 / 1e6 + 700 * 8.0 / 1e6
         for attempt in range(4):
             if self.remaining <= 0 or self.spent + reserve > self.daily_cny or self.failures >= 3:
@@ -134,7 +173,7 @@ class DeepSeek:
             self.remaining -= 1
             self.spent += reserve
             try:
-                answer = self.client.chat.completions.create(
+                response = self.client.chat.completions.with_raw_response.create(
                     model=self.model,
                     temperature=0,
                     extra_body={"thinking": {"type": "disabled"}},
@@ -145,6 +184,9 @@ class DeepSeek:
                         {"role": "user", "content": message},
                     ],
                 )
+                if self.record:
+                    self.record(key, response.http_request.content, response.content)
+                answer = response.parse()
             except (APIConnectionError, APIStatusError) as exc:
                 if (
                     isinstance(exc, APIStatusError)
@@ -176,13 +218,15 @@ class DeepSeek:
                 "text": article.body or article.snippet,
                 "media": article.source.media,
                 "published_cst": str(article.source.published_at),
-                "current_date_utc": str(datetime.now(UTC).date()),
+                "current_date_utc": str(self.as_of_utc or datetime.now(UTC).date()),
             },
             ensure_ascii=False,
         )
         for attempt in range(2):
             try:
-                return parse_result(self.request(message), article, today, self.cities)
+                return parse_result(
+                    self.request(message, article.source.key), article, today, self.cities
+                )
             except ValueError as exc:
                 fields = (
                     [str(e["loc"]) for e in exc.errors()[:5]]

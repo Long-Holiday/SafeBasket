@@ -27,10 +27,18 @@ def similarity(a: Report, b: Report) -> float:
         or a.hazard_type != b.hazard_type
         or a.food_categories[0] != b.food_categories[0]
         or abs((a.incident_date - b.incident_date).days) > 7
+        or (a.batch_id and b.batch_id and a.batch_id != b.batch_id)
     ):
         return 0
     if {s.key for s in a.media_sources} & {s.key for s in b.media_sources}:
         return 2
+    if (
+        a.food_categories[0] in ("leafy_veg", "storable_produce", "aquatic")
+        and a.specific_foods
+        and b.specific_foods
+        and not any(x in y or y in x for x in a.specific_foods for y in b.specific_foods)
+    ):
+        return 0
     x, y = tokens(a.title_concise), tokens(b.title_concise)
     ratio = token_set_ratio(" ".join(sorted(x)), " ".join(sorted(y))) / 100
     x = x | tokens(a.plain_summary_for_elderly)
@@ -44,6 +52,8 @@ def activate(r: Report, previous: ActiveEvent | None = None) -> ActiveEvent:
     identity = "|".join(
         (origin, str(r.incident_date), r.food_categories[0], r.hazard_type, r.title_concise)
     )
+    if r.batch_id:
+        identity += "|" + r.batch_id
     digest = hashlib.sha256(identity.encode()).hexdigest()[:12]
     event_id = previous.event_id if previous else f"evt_{r.incident_date:%Y%m%d}_{origin}_{digest}"
     reports: list[Report] = [previous, r] if previous else [r]
@@ -85,6 +95,8 @@ def activate(r: Report, previous: ActiveEvent | None = None) -> ActiveEvent:
             "incident_date": min(x.incident_date for x in reports),
             "exposure_or_seizure_date": seizure or primary.exposure_or_seizure_date,
             "is_seized_or_recalled": bool(seizure),
+            "confirmed_no_distribution": all(x.confirmed_no_distribution for x in reports),
+            "batch_id": r.batch_id or (previous.batch_id if previous else None),
             "explicit_destinations": [destinations[k] for k in sorted(destinations)],
             "food_categories": list(dict.fromkeys(f for x in reports for f in x.food_categories)),
             "specific_foods": sorted({f for x in reports for f in x.specific_foods}),
@@ -104,7 +116,13 @@ def aggregate(
     indexed = {e.event_id: e for e in events}
     for report in sorted(reports, key=lambda r: (r.incident_date, r.title_concise)):
         match = max(indexed.values(), key=lambda e: similarity(e, report), default=None)
-        event = activate(report, match if match and similarity(match, report) > 0 else None)
+        previous = match if match and similarity(match, report) > 0 else None
+        event = activate(report, previous)
+        if previous is None and event.event_id in indexed:
+            identity = "|".join([event.event_id, *event.specific_foods])
+            event.event_id = (
+                event.event_id[:-12] + hashlib.sha256(identity.encode()).hexdigest()[:12]
+            )
         indexed[event.event_id] = event
     return [
         e

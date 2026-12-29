@@ -5,8 +5,10 @@ import jieba
 from pydantic import Field
 from rapidfuzz.fuzz import token_set_ratio
 
-from safebasket.contracts.event import Article
+from safebasket.contracts.event import Article, batch_number
 from safebasket.contracts.reference import Contract
+
+from .evidence import event_dates
 
 
 class Rules(Contract):
@@ -17,14 +19,14 @@ class Rules(Contract):
 
 
 def usable(article: Article) -> bool:
-    return (
-        bool(article.body)
-        or len(
-            re.findall(
-                r"[\u4e00-\u9fff]", article.title + article.snippet.replace(article.title, "")
-            )
-        )
-        >= 30
+    snippet = article.snippet.removesuffix(article.source.media).replace(article.title, "")
+    return bool(article.body) or len(re.findall(r"[\u4e00-\u9fff]", article.title + snippet)) >= 30
+
+
+def reviewable(article: Article, city_names: tuple[str, ...]) -> bool:
+    evidence = article.evidence
+    return bool(event_dates(article)) and (
+        not city_names or any(name in evidence for name in city_names)
     )
 
 
@@ -35,8 +37,8 @@ def cluster(
     now: datetime,
     city_names: tuple[str, ...] = (),
 ) -> list[list[Article]]:
-    groups: dict[str, list[Article]] = {}
-    locations: dict[str, set[str]] = {}
+    groups: dict[tuple[str, str | None], list[Article]] = {}
+    locations: dict[tuple[str, str | None], set[str]] = {}
     unique = seen.copy()
     for article in sorted(
         articles,
@@ -58,14 +60,16 @@ def cluster(
         if not title:
             continue
         places = {name for name in city_names if name in article.title}
+        batch = batch_number(article.evidence)
         key = next(
             (
                 k
                 for k in groups
                 if not (places and locations[k] and places.isdisjoint(locations[k]))
-                and token_set_ratio(k, title) >= 78
+                and k[1] == batch
+                and token_set_ratio(k[0], title) >= 78
             ),
-            title,
+            (title, batch),
         )
         groups.setdefault(key, []).append(article)
         locations.setdefault(key, set()).update(places)

@@ -112,6 +112,8 @@ class Forecast:
         self.today = today
 
     def impacts(self, event: ActiveEvent) -> Iterator[tuple[str, Food, Impact]]:
+        if event.confirmed_no_distribution:
+            return
         for food in event.food_categories:
             routes = self.network.spread(event, food)
             values = impulse(event, food, list(routes.values()), self.network.params, self.today)

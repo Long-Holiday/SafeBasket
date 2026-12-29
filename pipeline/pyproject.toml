@@ -40,7 +40,7 @@ include_external_packages = true
 [[tool.importlinter.contracts]]
 name = "Stages only share contracts"
 type = "layers"
-layers = ["safebasket.cli", "safebasket.ingest | safebasket.extract | safebasket.state | safebasket.model | safebasket.publish", "safebasket.contracts"]
+layers = ["safebasket.cli", "safebasket.recording", "safebasket.ingest | safebasket.extract | safebasket.state | safebasket.model | safebasket.publish", "safebasket.contracts"]
 
 [[tool.importlinter.contracts]]
 name = "Offline numerical kernel"

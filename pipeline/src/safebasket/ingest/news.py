@@ -7,6 +7,7 @@ import re
 import socket
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 import feedparser
@@ -48,10 +49,12 @@ def parse_rss(xml: bytes) -> list[Article]:
     return articles
 
 
-def collect(client: httpx.Client, queries: dict[str, str], hours: int) -> tuple[list[Article], int]:
+def collect(
+    client: httpx.Client, queries: dict[str, str], hours: int, *, raw_dir: Path | None = None
+) -> tuple[list[Article], int]:
     articles = []
     failures = 0
-    for name, query in queries.items():
+    for index, (name, query) in enumerate(queries.items()):
         try:
             response = client.get(
                 RSS,
@@ -64,6 +67,8 @@ def collect(client: httpx.Client, queries: dict[str, str], hours: int) -> tuple[
             )
             response.raise_for_status()
             articles.extend(parse_rss(response.content))
+            if raw_dir is not None:
+                (raw_dir / f"{index:02d}.xml").write_bytes(response.content)
         except (ValueError, httpx.HTTPError) as exc:
             logger.warning("RSS %s failed: %s", name, type(exc).__name__)
             failures += 1

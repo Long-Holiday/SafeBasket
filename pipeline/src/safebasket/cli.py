@@ -2,6 +2,7 @@ import argparse
 import logging
 import os
 from collections.abc import Callable
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,17 +11,27 @@ import httpx
 import networkx as nx
 import yaml
 from googlenewsdecoder import GoogleDecoder
-from openai import OpenAI
 from pydantic import TypeAdapter
 
-from .contracts.event import CST, Alert, Article, EventExtractor, Incident, Report, Source
+from .contracts.event import (
+    CST,
+    Alert,
+    Article,
+    EventExtractor,
+    Incident,
+    Report,
+    Source,
+    batch_number,
+)
 from .contracts.output import MetaPayload, Status
-from .contracts.reference import City, Edge, Parameters
+from .contracts.reference import Adcode, City, Edge, Parameters, Text
 from .extract.deepseek_client import DeepSeek, InvalidExtraction, Unavailable
-from .extract.prefilter import Rules, cluster, usable
+from .extract.evidence import confirmed_no_distribution
+from .extract.prefilter import Rules, cluster, reviewable, usable
 from .ingest.news import Reader, collect
 from .model.risk_fusion import Forecast
 from .publish.emitter import emit
+from .recording import Recorder, Replay
 from .state.deduplicator import aggregate
 from .state.repository import FileStore, Overrides, Snapshot
 
@@ -40,6 +51,7 @@ def process(
     extractor: EventExtractor,
     enrich: Callable[[Article], Article],
     now: datetime,
+    city_names: tuple[str, ...] = (),
 ) -> tuple[list[Report], Status]:
     reports: list[Report] = []
     status: Status = "healthy"
@@ -47,56 +59,76 @@ def process(
     state.pending = []
     today = now.astimezone(CST).date()
     for index, group in enumerate(groups):
-        article = enrich(group[0])
-        sources = [article.source, *(a.source for a in group[1:])]
-        if not usable(article):
-            article = next((a for a in group[1:] if usable(a)), article)
-        if not usable(article):
+        primary = enrich(group[0])
+        candidates = [primary, *group[1:]]
+        readable = [a for a in candidates if usable(a)]
+        if not readable:
             continue
         processed += 1
+        article = next((a for a in readable if reviewable(a, city_names)), None)
+        result = None
         try:
-            result = None if article.source.key in state.seen else extractor.extract(article, today)
+            if article and article.source.key not in state.seen:
+                result = extractor.extract(article, today)
         except Unavailable as exc:
             logger.warning("Extraction interrupted: %s", exc)
             state.pending = [a for g in groups[index:] for a in g][:600]
             return reports, "degraded_llm"
         except InvalidExtraction:
             status = "degraded_llm"
-            result = None
-        if result:
-            reports.append(Report(**result.model_dump(), media_sources=sources))
-        for item in [article, *group]:
+        if article and result:
+            reports.append(
+                Report(
+                    **result.model_dump(),
+                    media_sources=[a.source for a in candidates],
+                    confirmed_no_distribution=confirmed_no_distribution(article, result),
+                    batch_id=batch_number(article.evidence),
+                )
+            )
+        for item in [primary, *group]:
             state.seen[item.source.key] = today + timedelta(days=60)
     return reports, "degraded_ingest" if groups and not processed else status
 
 
 def gather(
-    state: Snapshot, cities: dict[str, City], rules: Rules, now: datetime, hours: int | None
+    state: Snapshot,
+    cities: dict[str, City],
+    rules: Rules,
+    now: datetime,
+    hours: int | None,
+    record_dir: Path | None = None,
+    replay: Replay | None = None,
 ) -> tuple[list[Report], Status]:
-    key = os.getenv("DEEPSEEK_API_KEY")
-    if not key:
-        logger.warning("DEEPSEEK_API_KEY not configured, recomputing only")
-        return [], "degraded_llm"
-    last = state.meta.last_success
-    hours = hours or (48 if last and now - last > timedelta(hours=12) else 24)
-    with httpx.Client(timeout=8, headers={"User-Agent": "SafeBasket/0.1"}) as client:
-        articles, failures = collect(client, rules.queries, hours)
-        groups = cluster(
-            state.pending + articles,
-            set(state.seen),
-            rules,
-            now,
-            tuple(c.short for c in cities.values()),
-        )
-        logger.info(
-            "RSS: %s articles, %s clusters, %s failed groups", len(articles), len(groups), failures
-        )
-        with (
-            GoogleDecoder(timeout=8) as decoder,
-            OpenAI(
-                api_key=key, base_url="https://api.deepseek.com", timeout=25, max_retries=0
-            ) as api,
-        ):
+    recorder = None
+    with ExitStack() as stack:
+        if replay:
+            articles, failures = replay.articles, replay.inputs.failed_feeds
+            reader: Reader | Replay = replay
+            extractor: DeepSeek | Replay = replay
+        else:
+            key = os.getenv("DEEPSEEK_API_KEY")
+            if not key:
+                if record_dir:
+                    raise ValueError("Recording requires DEEPSEEK_API_KEY")
+                logger.warning("DEEPSEEK_API_KEY not configured, recomputing only")
+                return [], "degraded_llm"
+            from openai import OpenAI
+
+            last = state.meta.last_success
+            hours = hours or (48 if last and now - last > timedelta(hours=12) else 24)
+            client = stack.enter_context(
+                httpx.Client(timeout=8, headers={"User-Agent": "SafeBasket/0.1"})
+            )
+            if record_dir:
+                recorder = Recorder(record_dir)
+                articles, failures = collect(client, rules.queries, hours, raw_dir=recorder.rss)
+                recorder.start(now, state, len(rules.queries), failures)
+            else:
+                articles, failures = collect(client, rules.queries, hours)
+            reader = Reader(client, stack.enter_context(GoogleDecoder(timeout=8)))
+            api = stack.enter_context(
+                OpenAI(api_key=key, base_url="https://api.deepseek.com", timeout=25, max_retries=0)
+            )
             extractor = DeepSeek(
                 api,
                 cities,
@@ -105,13 +137,38 @@ def gather(
                 float(os.getenv("MAX_DAILY_COST_CNY", "2.0")),
                 state.meta.tokens,
                 state.meta.estimated_cny,
+                recorder.completion if recorder else None,
+                now.astimezone(UTC).date(),
             )
-            reader = Reader(client, decoder)
-            reports, status = process(groups, state, extractor, reader.enrich, now)
-            if status == "healthy" and (failures or reader.failures >= 5):
-                status = "degraded_ingest"
+
+        def enrich(article: Article) -> Article:
+            result = reader.enrich(article)
+            if recorder:
+                recorder.article(article, result, reader.failures)
+            return result
+
+        city_names = tuple(c.short for c in cities.values())
+        groups = cluster(
+            state.pending + articles,
+            set(state.seen),
+            rules,
+            now,
+            city_names,
+        )
+        logger.info(
+            "RSS: %s articles, %s clusters, %s failed groups", len(articles), len(groups), failures
+        )
+        locations = tuple(name for city in cities.values() for name in (city.short, *city.counties))
+        reports, status = process(groups, state, extractor, enrich, now, locations)
+        if status == "healthy" and (failures or reader.failures >= 5):
+            status = "degraded_ingest"
+        if isinstance(extractor, DeepSeek):
             state.meta.tokens = extractor.tokens
             state.meta.estimated_cny = extractor.spent
+        else:
+            logger.info(
+                "Replayed %s responses (%s recorded tokens)", extractor.calls, extractor.tokens
+            )
     return reports, status
 
 
@@ -120,6 +177,14 @@ def reference(path: Path) -> tuple[dict[str, City], list[Edge], Parameters]:
     cities = {c.adcode: c for c in rows}
     if len(cities) != 340 or len(rows) != 340:
         raise ValueError("Expected 340 distinct cities")
+    counties = path / "county_names.json"
+    if counties.exists():
+        names = TypeAdapter(dict[Adcode, tuple[Text, ...]]).validate_json(counties.read_bytes())
+        unique = {name for group in names.values() for name in group}
+        if names.keys() - cities.keys() or len(unique) != sum(map(len, names.values())):
+            raise ValueError("Unknown city or ambiguous county name")
+        for code, group in names.items():
+            cities[code].counties = group
     edges = TypeAdapter(list[Edge]).validate_json((path / "cold_chain_graph.json").read_bytes())
     graph = nx.DiGraph((e.source, e.target) for e in edges)
     if (
@@ -144,8 +209,16 @@ def install(stage: Path, destination: Path) -> None:
 
 
 def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
-    ref, directory = args.ref_dir.resolve(), args.state_dir.resolve()
+    ref = args.ref_dir.resolve()
+    if args.record and args.dry_run:
+        raise ValueError("--record requires an online run")
+    experiment = args.record or args.replay
+    default_state = ROOT / ".state"
     default_out = ROOT / ("dist/demo" if args.simulation else "web/public/data")
+    if experiment:
+        target = experiment / ("replay" if args.replay else "online")
+        default_state, default_out = target / "state", target / "data"
+    directory = (args.state_dir or default_state).resolve()
     out = (args.out_dir or default_out).resolve()
     if args.simulation:
         now = datetime(2026, 12, 29, 6, tzinfo=UTC)
@@ -157,8 +230,12 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
     ):
         raise ValueError("Use separate output, state and reference directories")
     cities, edges, params = reference(ref)
+    replay = Replay(args.replay, cities) if args.replay else None
+    if replay:
+        now, state = replay.inputs.now, replay.inputs.state
+    else:
+        state = Snapshot() if args.simulation else FileStore(directory).load()
     today = now.astimezone(CST).date()
-    state = Snapshot() if args.simulation else FileStore(directory).load()
     state.roll(now)
     if args.simulation:
         alert = Alert.model_validate_json(Path(__file__).with_name("harbin.json").read_bytes())
@@ -182,8 +259,10 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
     status: Status = "degraded_llm"
     if args.simulation:
         status = "simulation"
-    elif not args.skip_llm and not args.dry_run:
-        reports, status = gather(state, cities, rules, now, args.lookback_hours)
+    elif replay or (not args.skip_llm and not args.dry_run):
+        reports, status = gather(
+            state, cities, rules, now, args.lookback_hours, args.record, replay
+        )
     if status == "healthy":
         state.meta.last_success = now
         state.meta.failures = 0
@@ -228,12 +307,17 @@ def parser() -> argparse.ArgumentParser:
     cli = argparse.ArgumentParser(prog="safebasket")
     command = cli.add_subparsers(required=True).add_parser("run")
     command.add_argument("--ref-dir", type=Path, default=ROOT / "data_ref")
-    command.add_argument("--state-dir", type=Path, default=ROOT / ".state")
+    command.add_argument("--state-dir", type=Path)
     command.add_argument("--out-dir", type=Path)
     command.add_argument("--lookback-hours", type=int, choices=(24, 48))
-    command.add_argument("--skip-llm", action="store_true", help="Offline recomputation")
     command.add_argument("--dry-run", action="store_true", help="Offline validation without writes")
-    command.add_argument(
+    mode = command.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--record", type=Path, metavar="DIR", help="Record a live run in a new directory"
+    )
+    mode.add_argument("--replay", type=Path, metavar="DIR", help="Reprocess a recording offline")
+    mode.add_argument("--skip-llm", action="store_true", help="Offline recomputation")
+    mode.add_argument(
         "--simulation",
         action="store_true",
         help="Offline with simulation banner; use isolated state/output",
