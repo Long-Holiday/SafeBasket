@@ -1,7 +1,9 @@
 import hashlib
+import math
 import re
+from collections.abc import Iterable
 from datetime import date, timedelta, timezone
-from typing import Annotated, Literal, Protocol, Self
+from typing import Annotated, Literal, Protocol, Self, get_args
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import (
@@ -43,6 +45,7 @@ def clean_url(url: str) -> str:
 
 type Link = Annotated[str, AfterValidator(clean_url)]
 Tier = Literal["small_under_100kg", "medium_100kg_to_10t", "large_10t_to_100t", "massive_over_100t"]
+TIERS: dict[Tier, float] = dict(zip(get_args(Tier), (0.30, 0.55, 0.85, 1.15), strict=True))
 
 
 class Source(Contract):
@@ -149,3 +152,18 @@ class ActiveEvent(Report):
 
 class EventExtractor(Protocol):
     def extract(self, article: Article, today: date) -> Incident | None: ...
+
+
+def resonance_scale(
+    media_sources: Iterable[Source], involved_volume_kg: float | None, volume_tier: Tier
+) -> tuple[float, float]:
+    sources = {s.key: s for s in media_sources}
+    weighted = round(sum({s.media: s.weight for s in sources.values()}.values()), 3)
+    resonance = min(math.log1p(weighted) / math.log(26), 1.2)
+    if involved_volume_kg is not None:
+        scale = (
+            0.7 * min(1.35, max(0.25, math.log10(involved_volume_kg + 10) / 5)) + 0.3 * resonance
+        )
+    else:
+        scale = 0.45 * TIERS[volume_tier] + 0.55 * resonance
+    return weighted, scale

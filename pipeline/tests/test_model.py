@@ -4,6 +4,12 @@ import networkx as nx
 import numpy as np
 import pytest
 
+from safebasket.contracts.calibration import (
+    CalibrationArtifact,
+    CategoryCalibration,
+    EdgeCalibration,
+)
+from safebasket.contracts.reference import FOODS
 from safebasket.extract.evidence import confirmed_no_distribution
 from safebasket.model.graph_diffusion import Network, bounded_routes
 from safebasket.model.impulse_curve import impulse
@@ -92,3 +98,78 @@ def test_no_market_exposure_requires_explicit_same_batch_evidence(report, articl
         }
     )
     assert list(forecast.impacts(activate(update, event)))
+
+
+def test_multipath_flux_conservation_and_parallel_corridors(report, refs):
+    cities, edges, params = refs
+    net = Network(cities, edges, params)
+    event = activate(report)
+    for food in ("frozen_pork", "fresh_pork"):
+        multi = net.multipath("230100", food, "L3")
+        flow = net._flow(food)
+        for code, (hit, mean_d, var_d) in multi.items():
+            r_loc = flow.local_retention[net.index[code]]
+            assert 0.0 < hit <= 1.0 - r_loc + 1e-12
+            assert mean_d > 0.0 and var_d >= 0.0
+        sp = net.spread(event, food)
+        assert "140100" in sp and sp["140100"].relation == "explicit_destination"
+
+    sub_codes = ["110000", "120000", "130100", "130200"]
+    sub_cities = {c: cities[c] for c in sub_codes}
+    from safebasket.contracts.reference import Edge
+
+    sub_edges = [
+        Edge(source="110000", target="120000", km=100, days=1.0),
+        Edge(source="110000", target="130100", km=100, days=2.0),
+        Edge(source="120000", target="130200", km=100, days=1.0),
+        Edge(source="130100", target="130200", km=100, days=2.0),
+    ]
+    sub_net = Network(sub_cities, sub_edges, params)
+    hit, mean_d, var_d = sub_net.multipath("110000", "frozen_pork", "L3")["130200"]
+    single = sub_net.paths("110000", "frozen_pork", "L3")["130200"]
+    import math
+
+    assert hit > math.exp(-single.cost)
+    assert 2.0 < mean_d < 4.0 and var_d > 0.0
+
+    cal = CalibrationArtifact(
+        fitted_at=report.incident_date,
+        data_source_note="test",
+        categories={
+            f: CategoryCalibration(
+                national_rate=0.02,
+                province_strength=50.0,
+                city_strength=50.0,
+                logistics_prior_tons=100.0,
+            )
+            for f in FOODS
+        },
+        logistics_edges=[
+            EdgeCalibration(
+                source="230100",
+                target="440100",
+                food_category="frozen_pork",
+                observed_tons=50_000.0,
+                mean_transit_days=3.0,
+            )
+        ],
+    )
+    cal_net = Network(cities, edges, params, cal)
+    assert (
+        cal_net.multipath("230100", "frozen_pork", "L3")["440100"][0]
+        > net.multipath("230100", "frozen_pork", "L3").get("440100", (0.0, 0.0, 0.0))[0]
+    )
+
+
+def test_renewal_convolution_broadens_with_transit_variance(report, refs, now):
+    event = activate(report)
+    event.is_seized_or_recalled = False
+    routes = list(Network(*refs).spread(event, "frozen_pork").values())[:2]
+    low_var = impulse(
+        event, "frozen_pork", routes, refs[2], now.date(), transit_variances=[0.0, 0.0]
+    )
+    high_var = impulse(
+        event, "frozen_pork", routes, refs[2], now.date(), transit_variances=[0.0, 6.0]
+    )
+    np.testing.assert_allclose(low_var[0], high_var[0])
+    assert high_var[1].max() < low_var[1].max()

@@ -51,13 +51,17 @@ uv run python scripts/evaluate_recordings.py ../.recordings/20261229 ../.recordi
 
 `.github/workflows/pipeline-6h.yml` 在默认分支定时或手动运行，需要 Actions 写仓库权限、允许更新 `state-snapshot` 分支以及 `DEEPSEEK_API_KEY` Secret。单提交快照用 `--force-with-lease` 防覆盖，定期备份事件文件。`safebasket-data` Artifact 是供前端/部署作业消费的**数据目录内容**，不执行 Cloudflare 部署。未配置密钥时不要把空快照的输出作为实时预警上线。
 
-## 数学假设与验证
+## 数学假设、校准与验证
 
-- 按 `docs/ARCHITECTURE.md` §4.1 正文：L1 仅本地；L2 限 180 公里直连；L3 按跳数分层松弛，保留三跳内最优路径；L4 无跳数上限，用负对数亲和度跑 Dijkstra。点名流向超出跳数限制时用全图估算到达时间。不同食材、起点和层级分开缓存。
-- Gamma 到达响应按**均值**而非中位数参数化；Weibull 生存函数与查封半衰期分别建模流通寿命和清查。`log1p` / `expm1` 计算 Noisy-OR；按对数贡献用最大余数法分配整数百分比，避免总和偏离 100%。
-- 这是基于公开报道的相对信号，并非对真实货物流向的观测，未经过流行病学概率校准。转载量、媒体选择偏差、事件间相关性都会改变分数。历史曲线是以当前已知信息回算，不是当时已发布的预测。正式校准需保留逐期快照，按首次曝光时间滚动验证，不可使用未来通报回填当时特征。
+- **多路径守恒流扩散**（替代单最短路径 Dijkstra）：结合引力模型（Wilson 1971，DOI `10.1068/a030001`）与无参数辐射模型（Simini 等，*Nature* 2012，DOI `10.1038/nature10856`）构建先验流量，按目的地进口占比与本地留存率 `local_retention` 构造子随机转移矩阵 $Q$（参考 Ercsey-Ravasz 等，*PLoS ONE* 2012，DOI `10.1371/journal.pone.0037810`；Balster & Friedrich，*Transp. Res. Part E* 2019，DOI `10.1016/j.tre.2018.03.002`）。多跳吸收马尔可夫链累积多路径抵达概率、均值运输时间与路径方差（参考 Brockmann & Helbing，*Science* 2013，DOI `10.1126/science.1245200`；Iannelli 等，*Phys. Rev. E* 2017，DOI `10.1103/PhysRevE.95.012313`），并保留受跳数约束的主导路径用于 `path_cities` 解释。L1 仅本地；L2 限 180 公里直连；L3 限 3 跳；L4 最多 8 跳早停。
+- **更新卷积脉冲响应**：采用 12 点 Gauss-Legendre 求积计算到达时间（受路径方差调节形状的 Gamma 分布）与货架期（Weibull 生存函数）的卷积积分（参考 Horn & Friedrich，*J. R. Soc. Interface* 2019，DOI `10.1098/rsif.2018.0624`），再叠加查封/召回半衰期截断。`log1p` / `expm1` 计算 Leaky Noisy-OR（Diez，*UAI* 1993）；按对数贡献用最大余数法分配整数百分比。
+- **分层经验贝叶斯与后验校准**：无校准产物时，`meta.calibration_status` 为 `uncalibrated`，输出仅为相对风险信号；接入真实抽检记录与历史物流 O-D 数据后，可运行 `safebasket calibrate`（全国→省→市三级 Beta-Binomial 经验贝叶斯收缩，Morris 1983，DOI `10.1080/01621459.1983.10477920`；季节谐波 + 正则化极大似然拟合风险缩放与衰减；单调 Beta 校准，Kull 等，*AISTATS* 2017，PMLR 54:623–631）。使用严格因果 `as_of_events` 与滚动原点交叉验证（Tashman，*IJF* 2000，DOI `10.1016/S0169-2070(00)00065-0`）计算严格适当评分规则：Log-Loss、Brier Score、Murphy 分解（Murphy 1973，DOI `10.1175/1520-0450(1973)012<0595:ANVPOT>2.0.CO;2`；Gneiting & Raftery 2007，DOI `10.1198/016214506000001437`）、BSS、ECE、ROC-AUC、PR-AUC 与 Top-10% 抽检提升倍数。
 
 ```sh
+uv run safebasket calibrate --events events.json --inspections inspections.jsonl --logistics flows.jsonl --out calibration.json
+uv run safebasket backtest --events events.json --inspections inspections.jsonl --logistics flows.jsonl --folds 4
+uv run safebasket run --calibration calibration.json --skip-llm
+uv run python scripts/benchmark_risk_model.py
 uv run python scripts/build_cold_chain_graph.py
 uv run ruff check && uv run ruff format --check
 uv run mypy && uv run lint-imports

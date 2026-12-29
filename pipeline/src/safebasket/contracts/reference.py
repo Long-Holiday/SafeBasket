@@ -58,6 +58,7 @@ class Category(Contract):
     label: Text
     color: str
     cold_chain_radius_km: PositiveFloat
+    local_retention: float = Field(default=0.35, ge=0.05, le=0.90)
     weibull_shape_beta: PositiveFloat
     weibull_scale_lambda_days: PositiveFloat
     hazard_align_multiplier: PositiveFloat
@@ -71,6 +72,12 @@ class Parameters(Contract):
     supply_levels: dict[Level, Diffusion]
     categories: dict[Food, Category]
     outbound: dict[Food, dict[str, Annotated[float, Field(ge=0.5, le=1.6)]]] = {}
+    flow_origin_exp: float = Field(default=0.25, ge=0, le=2)
+    flow_dest_exp: float = Field(default=0.50, ge=0, le=2)
+    hub_capacity_boost: float = Field(default=0.50, ge=0, le=3)
+    hub_transshipment: Unit = 0.85
+    nonhub_transshipment: Unit = 0.50
+    flow_radiation_mix: Unit = 0.0
 
     @model_validator(mode="after")
     def complete(self) -> Self:

@@ -1,0 +1,962 @@
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy.optimize import minimize, minimize_scalar
+from scipy.special import betaln, gammainc, gammaincinv
+
+from safebasket.contracts.calibration import (
+    BaselinePosterior,
+    BetaCalibratorParams,
+    CalibrationArtifact,
+    CategoryCalibration,
+    EdgeCalibration,
+    EvaluationMetrics,
+    InspectionRecord,
+    LogisticsFlowRecord,
+    SeasonalHarmonic,
+)
+from safebasket.contracts.event import ActiveEvent, resonance_scale
+from safebasket.contracts.reference import FOODS, Adcode, City, Edge, Food, Parameters
+
+from .graph_diffusion import Network
+from .impulse_curve import _Q_NODES, _Q_WEIGHTS
+from .risk_fusion import beta_calibrate, lookup_baseline, seasonal_factor
+
+type Vector = NDArray[np.float64]
+
+
+def as_of_events(events: list[ActiveEvent], as_of: date) -> list[ActiveEvent]:
+    causal: list[ActiveEvent] = []
+    for event in events:
+        if event.incident_date > as_of:
+            continue
+        sources = [s for s in event.media_sources if s.published_at <= as_of]
+        if not sources:
+            continue
+        seized = event.is_seized_or_recalled
+        seizure_date = event.exposure_or_seizure_date
+        no_dist = event.confirmed_no_distribution
+        if seized and seizure_date is not None and seizure_date > as_of:
+            seized = False
+            seizure_date = None
+            no_dist = False
+        weighted, scale = resonance_scale(sources, event.involved_volume_kg, event.volume_tier)
+        causal.append(
+            event.model_copy(
+                update={
+                    "media_sources": sources,
+                    "weighted_score": weighted,
+                    "scale": scale,
+                    "is_seized_or_recalled": seized,
+                    "exposure_or_seizure_date": seizure_date,
+                    "confirmed_no_distribution": no_dist,
+                }
+            )
+        )
+    return causal
+
+
+def _fit_concentration(ns: Vector, ks: Vector, priors: Vector, default: float = 50.0) -> float:
+    if len(ns) < 2 or float(ns.sum()) == 0:
+        return default
+    p = np.clip(priors, 1e-5, 1.0 - 1e-5)
+
+    def neg_ll(log_k: float) -> float:
+        kappa = math.exp(log_k)
+        a = p * kappa
+        b = (1.0 - p) * kappa
+        ll = betaln(ks + a, (ns - ks) + b) - betaln(a, b)
+        return -float(ll.sum())
+
+    res = minimize_scalar(neg_ll, bounds=(math.log(5.0), math.log(500.0)), method="bounded")
+    return float(math.exp(res.x)) if res.success else default
+
+
+def fit_empirical_bayes(
+    inspections: list[InspectionRecord], cities: dict[str, City]
+) -> dict[
+    Food,
+    tuple[float, float, float, dict[str, BaselinePosterior], dict[Adcode, BaselinePosterior]],
+]:
+    by_food: dict[Food, list[InspectionRecord]] = defaultdict(list)
+    for rec in inspections:
+        if rec.adcode in cities:
+            by_food[rec.food_category].append(rec)
+
+    result: dict[
+        Food,
+        tuple[float, float, float, dict[str, BaselinePosterior], dict[Adcode, BaselinePosterior]],
+    ] = {}
+    for food in FOODS:
+        recs = by_food[food]
+        if not recs:
+            result[food] = (0.02, 50.0, 50.0, {}, {})
+            continue
+        prov_n: dict[str, int] = defaultdict(int)
+        prov_k: dict[str, int] = defaultdict(int)
+        city_n: dict[str, int] = defaultdict(int)
+        city_k: dict[str, int] = defaultdict(int)
+        for r in recs:
+            prov = r.adcode[:2]
+            prov_n[prov] += r.sample_count
+            prov_k[prov] += r.fail_count
+            city_n[r.adcode] += r.sample_count
+            city_k[r.adcode] += r.fail_count
+
+        total_n = sum(prov_n.values())
+        total_k = sum(prov_k.values())
+        p_nat = float(np.clip((total_k + 0.5) / (total_n + 1.0), 1e-4, 1.0 - 1e-4))
+
+        provs = sorted(prov_n)
+        p_ns = np.array([prov_n[p] for p in provs], dtype=np.float64)
+        p_ks = np.array([prov_k[p] for p in provs], dtype=np.float64)
+        kappa_nat = _fit_concentration(p_ns, p_ks, np.full(len(provs), p_nat))
+
+        prov_posts: dict[str, BaselinePosterior] = {}
+        for p in provs:
+            alpha = max(1e-4, p_nat * kappa_nat + prov_k[p])
+            beta = max(1e-4, (1.0 - p_nat) * kappa_nat + (prov_n[p] - prov_k[p]))
+            prov_posts[p] = BaselinePosterior(alpha=alpha, beta=beta)
+
+        city_codes = sorted(city_n)
+        c_ns = np.array([city_n[c] for c in city_codes], dtype=np.float64)
+        c_ks = np.array([city_k[c] for c in city_codes], dtype=np.float64)
+        c_priors = np.array([prov_posts[c[:2]].mean for c in city_codes], dtype=np.float64)
+        kappa_prov = _fit_concentration(c_ns, c_ks, c_priors)
+
+        city_posts: dict[Adcode, BaselinePosterior] = {}
+        for c in city_codes:
+            p0 = prov_posts[c[:2]].mean
+            alpha = max(1e-4, p0 * kappa_prov + city_k[c])
+            beta = max(1e-4, (1.0 - p0) * kappa_prov + (city_n[c] - city_k[c]))
+            city_posts[c] = BaselinePosterior(alpha=alpha, beta=beta)
+
+        result[food] = (p_nat, kappa_nat, kappa_prov, prov_posts, city_posts)
+    return result
+
+
+def _estimate_outbound(
+    obs_pairs: dict[tuple[str, str], float],
+    cities: dict[str, City],
+) -> dict[str, float]:
+    total_obs = sum(obs_pairs.values())
+    if total_obs <= 0:
+        return {}
+    prov_pop: dict[str, float] = defaultdict(float)
+    prov_out: dict[str, float] = defaultdict(float)
+    for code, city in cities.items():
+        prov_pop[code[:2]] += float(city.population or 5_000_000)
+    for (src, _), vol in obs_pairs.items():
+        prov_out[src[:2]] += vol
+    total_pop = sum(prov_pop.values())
+    if total_pop <= 0 or not prov_out:
+        return {}
+    prior_mass = 0.25 * total_obs / max(1, len(prov_out))
+    overrides: dict[str, float] = {}
+    for prov, vol in sorted(prov_out.items()):
+        expected = total_obs * (prov_pop[prov] / total_pop)
+        ratio = (vol + prior_mass) / (expected + prior_mass)
+        overrides[prov] = round(min(1.6, max(0.5, ratio)), 4)
+    return overrides
+
+
+def _weighted_kl(
+    pred_matrix: Vector,
+    obs_by_origin: dict[int, list[tuple[int, float]]],
+    eps: float = 1e-8,
+) -> float:
+    total_kl = 0.0
+    total_vol = 0.0
+    for i, targets in obs_by_origin.items():
+        vol_sum = sum(v for _, v in targets)
+        if vol_sum <= 0:
+            continue
+        p_row = pred_matrix[i]
+        p_sum = float(p_row.sum())
+        if p_sum <= 0:
+            total_kl += vol_sum * math.log(1.0 / eps)
+            total_vol += vol_sum
+            continue
+        for j, vol in targets:
+            obs_share = vol / vol_sum
+            pred_share = max(eps, float(p_row[j]) / p_sum)
+            total_kl += vol * math.log(max(eps, obs_share) / pred_share)
+        total_vol += vol_sum
+    return total_kl / max(total_vol, 1e-12)
+
+
+def _prior_flow_matrix(
+    food: Food,
+    cities: dict[str, City],
+    edges: list[Edge],
+    params: Parameters,
+    outbound: dict[str, float],
+    mix: float,
+    radius_scale: float,
+    base_net: Network,
+) -> Vector:
+    codes = base_net.codes
+    index = base_net.index
+    n = len(codes)
+    radius = params.categories[food].cold_chain_radius_km * radius_scale
+    o_exp = params.flow_origin_exp
+    d_exp = params.flow_dest_exp
+    hub_boost = params.hub_capacity_boost
+    f_grav = np.zeros((n, n), dtype=np.float64)
+    edge_pairs: list[tuple[int, int]] = []
+    for e in edges:
+        i, j = index[e.source], index[e.target]
+        edge_pairs.append((i, j))
+        alpha = outbound.get(e.source[:2], 1.0)
+        hi = 1.0 + hub_boost if base_net.is_hub[i] else 1.0
+        pi = base_net.pops[i] / 5_000_000.0
+        pj = base_net.pops[j] / 5_000_000.0
+        f_grav[i, j] = alpha * hi * (pi**o_exp) * (pj**d_exp) * math.exp(-e.km / radius)
+
+    g_sum = float(f_grav.sum())
+    f_prior = f_grav / g_sum if g_sum > 0 else f_grav
+    if mix > 0:
+        _, s_mat = base_net._pair_distances()
+        f_rad = np.zeros((n, n), dtype=np.float64)
+        for i, j in edge_pairs:
+            alpha = outbound.get(codes[i][:2], 1.0)
+            pi, pj, sij = base_net.pops[i], base_net.pops[j], s_mat[i, j]
+            denom = (pi + sij) * (pi + pj + sij)
+            f_rad[i, j] = alpha * (pi * pj) / denom if denom > 0 else 0.0
+        r_sum = float(f_rad.sum())
+        if r_sum > 0:
+            f_prior = (1.0 - mix) * f_prior + mix * (f_rad / r_sum)
+    return f_prior
+
+
+def calibrate_logistics(
+    logistics: list[LogisticsFlowRecord],
+    cities: dict[str, City],
+    edges: list[Edge],
+    params: Parameters,
+) -> tuple[
+    dict[Food, tuple[float, float, float]], list[EdgeCalibration], dict[Food, dict[str, float]]
+]:
+    agg_vol: dict[tuple[Food, str, str], float] = defaultdict(float)
+    agg_days_num: dict[tuple[Food, str, str], float] = defaultdict(float)
+    agg_days_den: dict[tuple[Food, str, str], float] = defaultdict(float)
+    for rec in logistics:
+        if rec.origin_adcode not in cities or rec.target_adcode not in cities:
+            continue
+        key = (rec.food_category, rec.origin_adcode, rec.target_adcode)
+        agg_vol[key] += rec.volume_tons
+        if rec.mean_transit_days is not None:
+            agg_days_num[key] += rec.mean_transit_days * rec.volume_tons
+            agg_days_den[key] += rec.volume_tons
+
+    edge_cals: list[EdgeCalibration] = []
+    for key in sorted(agg_vol):
+        food, src, dst = key
+        mean_d = agg_days_num[key] / agg_days_den[key] if agg_days_den[key] > 0 else None
+        edge_cals.append(
+            EdgeCalibration(
+                source=src,
+                target=dst,
+                food_category=food,
+                observed_tons=agg_vol[key],
+                mean_transit_days=mean_d,
+            )
+        )
+
+    base_net = Network(cities, edges, params)
+    hyper: dict[Food, tuple[float, float, float]] = {}
+    outbound_overrides: dict[Food, dict[str, float]] = {}
+    mix_grid = (0.0, 0.25, 0.5, 0.75, 1.0)
+    radius_grid = (0.5, 0.75, 1.0, 1.35, 1.8)
+    prior_grid = (50.0, 200.0, 500.0, 2000.0)
+
+    for food in FOODS:
+        obs_pairs = {(src, dst): vol for (f, src, dst), vol in agg_vol.items() if f == food}
+        if not obs_pairs:
+            hyper[food] = (params.flow_radiation_mix, 1.0, 500.0)
+            continue
+
+        overrides = _estimate_outbound(obs_pairs, cities)
+        if overrides:
+            outbound_overrides[food] = overrides
+
+        obs_by_origin: dict[int, list[tuple[int, float]]] = defaultdict(list)
+        for (src, dst), vol in obs_pairs.items():
+            obs_by_origin[base_net.index[src]].append((base_net.index[dst], vol))
+
+        origins = sorted(obs_by_origin)
+        n_folds = min(3, len(origins))
+        if n_folds >= 2:
+            origin_folds = [set(map(int, arr)) for arr in np.array_split(origins, n_folds)]
+        else:
+            origin_folds = []
+
+        best_score = math.inf
+        best_mix = params.flow_radiation_mix
+        best_radius = 1.0
+        for mix in mix_grid:
+            for r_scale in radius_grid:
+                if origin_folds:
+                    fold_kl = 0.0
+                    for holdout in origin_folds:
+                        train_pairs = {
+                            (s, d): v
+                            for (s, d), v in obs_pairs.items()
+                            if base_net.index[s] not in holdout
+                        }
+                        fold_out = _estimate_outbound(train_pairs, cities)
+                        mat = _prior_flow_matrix(
+                            food, cities, edges, params, fold_out, mix, r_scale, base_net
+                        )
+                        test_obs = {i: obs_by_origin[i] for i in holdout}
+                        fold_kl += _weighted_kl(mat, test_obs)
+                    score = fold_kl / len(origin_folds)
+                else:
+                    mat = _prior_flow_matrix(
+                        food, cities, edges, params, overrides, mix, r_scale, base_net
+                    )
+                    score = _weighted_kl(mat, obs_by_origin)
+                if score < best_score - 1e-9:
+                    best_score = score
+                    best_mix = mix
+                    best_radius = r_scale
+
+        best_prior_tons = 500.0
+        sorted_edges = sorted(obs_pairs.items())
+        if len(sorted_edges) >= 4:
+            best_mat = _prior_flow_matrix(
+                food, cities, edges, params, overrides, best_mix, best_radius, base_net
+            )
+            e_folds = min(3, len(sorted_edges))
+            edge_splits = [
+                set(map(int, arr)) for arr in np.array_split(range(len(sorted_edges)), e_folds)
+            ]
+            best_p_score = math.inf
+            for p_tons in prior_grid:
+                p_kl = 0.0
+                for hold_idx in edge_splits:
+                    fused = p_tons * best_mat.copy()
+                    test_by_dest: dict[int, list[tuple[int, float]]] = defaultdict(list)
+                    for idx_e, ((src, dst), vol) in enumerate(sorted_edges):
+                        i, j = base_net.index[src], base_net.index[dst]
+                        if idx_e in hold_idx:
+                            test_by_dest[j].append((i, vol))
+                        else:
+                            fused[i, j] += vol
+                    p_kl += _weighted_kl(fused.T, test_by_dest)
+                avg_kl = p_kl / len(edge_splits)
+                if avg_kl < best_p_score - 1e-9:
+                    best_p_score = avg_kl
+                    best_prior_tons = p_tons
+
+        hyper[food] = (best_mix, best_radius, best_prior_tons)
+    return hyper, edge_cals, outbound_overrides
+
+
+def fit_beta_calibration(raw_probs: Vector, samples: Vector, fails: Vector) -> BetaCalibratorParams:
+    total = float(samples.sum())
+    if total <= 0 or len(raw_probs) < 3:
+        return BetaCalibratorParams()
+    p = np.clip(raw_probs, 1e-6, 1.0 - 1e-6)
+    lp = np.log(p)
+    l1mp = np.log1p(-p)
+
+    def loss(theta: Vector) -> float:
+        a, b, c = float(theta[0]), float(theta[1]), float(theta[2])
+        logit = np.clip(c + a * lp - b * l1mp, -30.0, 30.0)
+        nll = (samples * np.logaddexp(0.0, logit) - fails * logit).sum() / total
+        reg = 1e-3 * ((a - 1.0) ** 2 + (b - 1.0) ** 2 + c**2)
+        return float(nll + reg)
+
+    res = minimize(
+        loss,
+        x0=np.array([1.0, 1.0, 0.0], dtype=np.float64),
+        method="L-BFGS-B",
+        bounds=[(0.0, 5.0), (0.0, 5.0), (-10.0, 10.0)],
+    )
+    a, b, c = (float(v) for v in res.x)
+    return BetaCalibratorParams(a=a, b=b, c=c)
+
+
+def _weighted_roc_auc(probs: Vector, pos: Vector, neg: Vector) -> float | None:
+    total_pos = float(pos.sum())
+    total_neg = float(neg.sum())
+    if total_pos <= 0 or total_neg <= 0:
+        return None
+    order = np.argsort(probs, kind="mergesort")
+    p_s, pos_s, neg_s = probs[order], pos[order], neg[order]
+    cum_neg = 0.0
+    concordant = 0.0
+    i = 0
+    n = len(p_s)
+    while i < n:
+        j = i + 1
+        while j < n and p_s[j] == p_s[i]:
+            j += 1
+        g_pos = float(pos_s[i:j].sum())
+        g_neg = float(neg_s[i:j].sum())
+        concordant += g_pos * (cum_neg + 0.5 * g_neg)
+        cum_neg += g_neg
+        i = j
+    auc = concordant / (total_pos * total_neg)
+    return float(min(1.0, max(0.0, auc)))
+
+
+def _weighted_pr_auc(probs: Vector, pos: Vector, neg: Vector) -> float | None:
+    total_pos = float(pos.sum())
+    if total_pos <= 0 or float(neg.sum()) <= 0:
+        return None
+    order = np.argsort(-probs, kind="mergesort")
+    p_s, pos_s, neg_s = probs[order], pos[order], neg[order]
+    tp = 0.0
+    fp = 0.0
+    ap = 0.0
+    i = 0
+    n = len(p_s)
+    while i < n:
+        j = i + 1
+        while j < n and p_s[j] == p_s[i]:
+            j += 1
+        g_pos = float(pos_s[i:j].sum())
+        g_neg = float(neg_s[i:j].sum())
+        tp += g_pos
+        fp += g_neg
+        if g_pos > 0:
+            ap += (g_pos / total_pos) * (tp / (tp + fp))
+        i = j
+    return float(min(1.0, max(0.0, ap)))
+
+
+def _top_k_lift(probs: Vector, samples: Vector, fails: Vector, frac: float = 0.10) -> float | None:
+    total_n = float(samples.sum())
+    total_k = float(fails.sum())
+    if total_n <= 0 or total_k <= 0:
+        return None
+    budget = frac * total_n
+    if budget <= 0:
+        return None
+    base_rate = total_k / total_n
+    order = np.argsort(-probs, kind="mergesort")
+    rem = budget
+    top_k = 0.0
+    for idx in order:
+        n_i = float(samples[idx])
+        k_i = float(fails[idx])
+        if n_i <= 0:
+            continue
+        take = min(rem, n_i)
+        top_k += k_i * (take / n_i)
+        rem -= take
+        if rem <= 1e-12:
+            break
+    return float((top_k / budget) / base_rate)
+
+
+def evaluate_predictions(
+    probs: Vector,
+    samples: Vector,
+    fails: Vector,
+    baseline_probs: Vector | None = None,
+    n_bins: int = 10,
+) -> EvaluationMetrics:
+    p = np.clip(np.asarray(probs, dtype=np.float64), 1e-7, 1.0 - 1e-7)
+    n = np.asarray(samples, dtype=np.float64)
+    k = np.asarray(fails, dtype=np.float64)
+    neg = n - k
+    total_n = float(n.sum())
+    total_k = float(k.sum())
+    if total_n <= 0:
+        raise ValueError("Cannot evaluate empty inspection set")
+    base_rate = total_k / total_n
+    log_loss = float(-(k * np.log(p) + neg * np.log1p(-p)).sum() / total_n)
+    brier = float((k * ((p - 1.0) ** 2) + neg * (p**2)).sum() / total_n)
+    uncertainty = float(base_rate * (1.0 - base_rate))
+
+    bin_ids = np.minimum(n_bins - 1, np.floor(p * n_bins).astype(int))
+    reliability = 0.0
+    resolution = 0.0
+    ece = 0.0
+    for b in range(n_bins):
+        mask = bin_ids == b
+        bn = float(n[mask].sum())
+        if bn <= 0:
+            continue
+        p_bar = float((n[mask] * p[mask]).sum() / bn)
+        o_bar = float(k[mask].sum() / bn)
+        w = bn / total_n
+        reliability += w * ((p_bar - o_bar) ** 2)
+        resolution += w * ((o_bar - base_rate) ** 2)
+        ece += w * abs(p_bar - o_bar)
+
+    if baseline_probs is not None:
+        bp = np.clip(np.asarray(baseline_probs, dtype=np.float64), 1e-7, 1.0 - 1e-7)
+        ref_brier = float((k * ((bp - 1.0) ** 2) + neg * (bp**2)).sum() / total_n)
+    else:
+        ref_brier = uncertainty
+    bss = 1.0 - (brier / ref_brier) if ref_brier > 0 else 0.0
+
+    return EvaluationMetrics(
+        sample_total=int(round(total_n)),
+        fail_total=int(round(total_k)),
+        base_rate=float(min(1.0, max(0.0, base_rate))),
+        log_loss=max(0.0, log_loss),
+        brier_score=max(0.0, brier),
+        brier_skill_score=float(bss),
+        reliability=max(0.0, reliability),
+        resolution=max(0.0, resolution),
+        uncertainty=max(0.0, uncertainty),
+        ece=max(0.0, ece),
+        roc_auc=_weighted_roc_auc(p, k, neg),
+        pr_auc=_weighted_pr_auc(p, k, neg),
+        top_10pct_lift=_top_k_lift(p, n, k, frac=0.10),
+    )
+
+
+@dataclass(frozen=True)
+class _EventTerm:
+    age: float
+    dt: float
+    weight: float
+    var_path: float
+    dist_lag: float
+    beta: float
+    lam_base: float
+    seizure_elapsed: float | None
+    seizure_floor: float
+    seizure_half_life: float
+    strength: float
+
+
+def _prepare_terms(
+    records: list[InspectionRecord],
+    food: Food,
+    events: list[ActiveEvent],
+    network: Network,
+    params: Parameters,
+) -> list[list[_EventTerm]]:
+    cfg = params.categories[food]
+    by_date: dict[date, list[ActiveEvent]] = defaultdict(list)
+    spread_cache: dict[str, dict[str, tuple[float, float, float]]] = {}
+    unique_dates = sorted({r.inspection_date for r in records})
+    for d in unique_dates:
+        by_date[d] = as_of_events(events, d)
+
+    terms_by_rec: list[list[_EventTerm]] = []
+    for rec in records:
+        rec_terms: list[_EventTerm] = []
+        for event in by_date[rec.inspection_date]:
+            if event.confirmed_no_distribution or food not in event.food_categories:
+                continue
+            key = event.event_id
+            if key not in spread_cache:
+                spread = network.spread_with_variance(event, food)
+                spread_cache[key] = {
+                    code: (
+                        item.propagation.transfer_weight,
+                        item.propagation.estimated_transit_days,
+                        item.transit_variance,
+                    )
+                    for code, item in spread.items()
+                }
+            hit = spread_cache[key].get(rec.adcode)
+            if hit is None:
+                continue
+            weight, dt, var_path = hit
+            level = event.supply_chain_level
+            age = float((rec.inspection_date - event.incident_date).days)
+            if age <= 0.0:
+                continue
+            elapsed: float | None = None
+            if event.is_seized_or_recalled and event.exposure_or_seizure_date is not None:
+                elapsed = float(max(0, (rec.inspection_date - event.exposure_or_seizure_date).days))
+            strength = (
+                params.severity_base[event.hazard_severity]
+                * cfg.hazard_align_multiplier
+                * event.scale
+                * event.confidence
+            )
+            rec_terms.append(
+                _EventTerm(
+                    age=age,
+                    dt=dt,
+                    weight=weight,
+                    var_path=var_path,
+                    dist_lag=params.supply_levels[level].dist_lag_days,
+                    beta=cfg.weibull_shape_beta,
+                    lam_base=cfg.weibull_scale_lambda_days,
+                    seizure_elapsed=elapsed,
+                    seizure_floor=cfg.seizure_residual_floor[level],
+                    seizure_half_life=cfg.seizure_half_life_days[level],
+                    strength=strength,
+                )
+            )
+        terms_by_rec.append(rec_terms)
+    return terms_by_rec
+
+
+def _raw_hazards_for_records(
+    terms_by_rec: list[list[_EventTerm]],
+    shelf_scale: float,
+    seizure_scale: float,
+) -> Vector:
+    out = np.zeros(len(terms_by_rec), dtype=np.float64)
+    for i, terms in enumerate(terms_by_rec):
+        if not terms:
+            continue
+        h_sum = 0.0
+        for t in terms:
+            mean = t.dt + t.dist_lag
+            shape = min(6.0, max(1.5, (mean * mean) / ((mean * mean) / 2.5 + max(0.0, t.var_path))))
+            arrival = float(gammainc(shape, shape * t.age / mean))
+            if arrival <= 0.0:
+                continue
+            q_prob = np.clip(arrival * _Q_NODES, 0.0, 1.0 - 1e-15)
+            u = np.minimum(t.age, (mean / shape) * gammaincinv(shape, q_prob))
+            residence = np.maximum(0.0, t.age - u)
+            lam = t.lam_base * shelf_scale
+            survival = np.exp(-((residence / lam) ** t.beta))
+            psi = arrival * float(np.sum(_Q_WEIGHTS * survival))
+            if t.seizure_elapsed is not None:
+                hl = t.seizure_half_life * seizure_scale
+                psi *= t.seizure_floor + (1.0 - t.seizure_floor) * (
+                    2.0 ** (-t.seizure_elapsed / hl)
+                )
+            p_ev = min(0.96, max(0.0, t.strength * t.weight * psi))
+            h_sum += -math.log1p(-p_ev)
+        out[i] = h_sum
+    return out
+
+
+def _category_raw_probs(
+    records: list[InspectionRecord],
+    base_means: Vector,
+    h_raw: Vector,
+    hazard_scale: float,
+    hazard_power: float,
+    sin1: float,
+    cos1: float,
+) -> Vector:
+    harmonic = SeasonalHarmonic(sin1=sin1, cos1=cos1)
+    s_fac = np.array(
+        [seasonal_factor(r.inspection_date, harmonic) for r in records], dtype=np.float64
+    )
+    base_adj = np.clip(base_means * s_fac, 1e-6, 0.99)
+    h0 = -np.log1p(-base_adj)
+    h_scaled = hazard_scale * np.power(np.maximum(0.0, h_raw), hazard_power)
+    return np.asarray(-np.expm1(-(h0 + h_scaled)), dtype=np.float64)
+
+
+def _fit_single_category(
+    recs: list[InspectionRecord],
+    food: Food,
+    base_cat: CategoryCalibration,
+    events: list[ActiveEvent],
+    network: Network,
+    params: Parameters,
+) -> CategoryCalibration:
+    samples = np.array([r.sample_count for r in recs], dtype=np.float64)
+    fails = np.array([r.fail_count for r in recs], dtype=np.float64)
+    total_n = float(samples.sum())
+    base_means = np.array(
+        [lookup_baseline(r.adcode, base_cat).mean for r in recs], dtype=np.float64
+    )
+    terms_by_rec = _prepare_terms(recs, food, events, network, params)
+    hazard_cache: dict[tuple[float, float], Vector] = {}
+
+    def get_h(sh: float, sz: float) -> Vector:
+        key = (sh, sz)
+        if key not in hazard_cache:
+            hazard_cache[key] = _raw_hazards_for_records(terms_by_rec, sh, sz)
+        return hazard_cache[key]
+
+    def nll_with_h(h_raw: Vector, hs: float, hp: float, sin1: float, cos1: float) -> float:
+        raw_p = np.clip(
+            _category_raw_probs(recs, base_means, h_raw, hs, hp, sin1, cos1),
+            1e-6,
+            1.0 - 1e-6,
+        )
+        nll = -float((fails * np.log(raw_p) + (samples - fails) * np.log1p(-raw_p)).sum()) / total_n
+        reg = 1e-4 * ((math.log(max(1e-4, hs))) ** 2 + (hp - 1.0) ** 2 + 5.0 * (sin1**2 + cos1**2))
+        return nll + reg
+
+    h_default = get_h(1.0, 1.0)
+    if float(h_default.max()) > 0.0:
+        res_a = minimize(
+            lambda x: nll_with_h(
+                h_default, math.exp(float(x[0])), float(x[1]), float(x[2]), float(x[3])
+            ),
+            x0=np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float64),
+            method="L-BFGS-B",
+            bounds=[(-4.0, 3.0), (0.3, 2.0), (-1.0, 1.0), (-1.0, 1.0)],
+        )
+        h_scale = float(math.exp(res_a.x[0]))
+        h_power = float(res_a.x[1])
+        sin1 = float(res_a.x[2])
+        cos1 = float(res_a.x[3])
+
+        res_b = minimize(
+            lambda x: (
+                nll_with_h(
+                    get_h(float(x[2]), float(x[3])),
+                    math.exp(float(x[0])),
+                    float(x[1]),
+                    sin1,
+                    cos1,
+                )
+                + 2e-4 * ((float(x[2]) - 1.0) ** 2 + (float(x[3]) - 1.0) ** 2)
+            ),
+            x0=np.array([math.log(h_scale), h_power, 1.0, 1.0], dtype=np.float64),
+            method="L-BFGS-B",
+            bounds=[(-4.0, 3.0), (0.3, 2.0), (0.25, 4.0), (0.25, 4.0)],
+        )
+        if res_b.fun <= res_a.fun:
+            h_scale = float(math.exp(res_b.x[0]))
+            h_power = float(res_b.x[1])
+            shelf_scale = float(res_b.x[2])
+            seizure_scale = float(res_b.x[3])
+        else:
+            shelf_scale = 1.0
+            seizure_scale = 1.0
+        h_final = get_h(shelf_scale, seizure_scale)
+    else:
+        res_s = minimize(
+            lambda x: nll_with_h(h_default, 1.0, 1.0, float(x[0]), float(x[1])),
+            x0=np.array([0.0, 0.0], dtype=np.float64),
+            method="L-BFGS-B",
+            bounds=[(-1.0, 1.0), (-1.0, 1.0)],
+        )
+        h_scale, h_power, shelf_scale, seizure_scale = 1.0, 1.0, 1.0, 1.0
+        sin1, cos1 = float(res_s.x[0]), float(res_s.x[1])
+        h_final = h_default
+
+    raw_probs = _category_raw_probs(recs, base_means, h_final, h_scale, h_power, sin1, cos1)
+    beta_map = fit_beta_calibration(raw_probs, samples, fails)
+    return CategoryCalibration(
+        national_rate=base_cat.national_rate,
+        province_strength=base_cat.province_strength,
+        city_strength=base_cat.city_strength,
+        event_hazard_scale=h_scale,
+        event_hazard_power=h_power,
+        radius_scale=base_cat.radius_scale,
+        shelf_scale=shelf_scale,
+        seizure_scale=seizure_scale,
+        flow_radiation_mix=base_cat.flow_radiation_mix,
+        logistics_prior_tons=base_cat.logistics_prior_tons,
+        seasonal=SeasonalHarmonic(sin1=sin1, cos1=cos1),
+        beta_map=beta_map,
+        province_baselines=base_cat.province_baselines,
+        city_baselines=base_cat.city_baselines,
+    )
+
+
+def fit_calibration(
+    events: list[ActiveEvent],
+    inspections: list[InspectionRecord],
+    cities: dict[str, City],
+    edges: list[Edge],
+    params: Parameters,
+    logistics: list[LogisticsFlowRecord] | None = None,
+    fitted_at: date | None = None,
+    data_source_note: str = "Empirical calibration",
+) -> CalibrationArtifact:
+    if not inspections:
+        raise ValueError("Cannot calibrate without inspection records")
+    fit_date = fitted_at or max(r.inspection_date for r in inspections)
+
+    if logistics:
+        log_hyper, edge_cals, out_overrides = calibrate_logistics(logistics, cities, edges, params)
+    else:
+        log_hyper = {f: (params.flow_radiation_mix, 1.0, 500.0) for f in FOODS}
+        edge_cals = []
+        out_overrides = {}
+
+    eb = fit_empirical_bayes(inspections, cities)
+    prelim_cats: dict[Food, CategoryCalibration] = {}
+    for food in FOODS:
+        p_nat, k_nat, k_prov, p_posts, c_posts = eb[food]
+        mix, r_scale, p_tons = log_hyper[food]
+        prelim_cats[food] = CategoryCalibration(
+            national_rate=p_nat,
+            province_strength=k_nat,
+            city_strength=k_prov,
+            radius_scale=r_scale,
+            flow_radiation_mix=mix,
+            logistics_prior_tons=p_tons,
+            province_baselines=p_posts,
+            city_baselines=c_posts,
+        )
+    prelim_art = CalibrationArtifact(
+        fitted_at=fit_date,
+        data_source_note=data_source_note,
+        categories=prelim_cats,
+        logistics_edges=edge_cals,
+        outbound_overrides=out_overrides,
+    )
+    network = Network(cities, edges, params, prelim_art)
+
+    final_cats: dict[Food, CategoryCalibration] = {}
+    for food in FOODS:
+        base_cat = prelim_cats[food]
+        recs = [r for r in inspections if r.food_category == food and r.adcode in cities]
+        final_cats[food] = (
+            _fit_single_category(recs, food, base_cat, events, network, params)
+            if recs
+            else base_cat
+        )
+
+    return CalibrationArtifact(
+        fitted_at=fit_date,
+        data_source_note=data_source_note,
+        categories=final_cats,
+        logistics_edges=edge_cals,
+        outbound_overrides=out_overrides,
+    )
+
+
+def _predict_inspections(
+    records: list[InspectionRecord],
+    events: list[ActiveEvent],
+    cities: dict[str, City],
+    edges: list[Edge],
+    params: Parameters,
+    cal: CalibrationArtifact,
+    use_events: bool,
+) -> Vector:
+    net = Network(cities, edges, params, cal) if use_events else None
+    preds = np.zeros(len(records), dtype=np.float64)
+    by_food: dict[Food, list[int]] = defaultdict(list)
+    for idx, r in enumerate(records):
+        by_food[r.food_category].append(idx)
+
+    for food, idxs in by_food.items():
+        cat_cal = cal.categories[food]
+        sub_recs = [records[i] for i in idxs]
+        base_means = np.array(
+            [lookup_baseline(r.adcode, cat_cal).mean for r in sub_recs], dtype=np.float64
+        )
+        if use_events and net is not None:
+            terms = _prepare_terms(sub_recs, food, events, net, params)
+            h_raw = _raw_hazards_for_records(terms, cat_cal.shelf_scale, cat_cal.seizure_scale)
+            raw_p = _category_raw_probs(
+                sub_recs,
+                base_means,
+                h_raw,
+                cat_cal.event_hazard_scale,
+                cat_cal.event_hazard_power,
+                cat_cal.seasonal.sin1,
+                cat_cal.seasonal.cos1,
+            )
+            cal_p = beta_calibrate(raw_p, cat_cal.beta_map)
+        else:
+            cal_p = base_means
+        for pos, orig_i in enumerate(idxs):
+            preds[orig_i] = float(cal_p[pos])
+    return preds
+
+
+def _predict_uncalibrated_physics(
+    records: list[InspectionRecord],
+    train_insp: list[InspectionRecord],
+    events: list[ActiveEvent],
+    cities: dict[str, City],
+    edges: list[Edge],
+    params: Parameters,
+) -> Vector:
+    net = Network(cities, edges, params)
+    by_food: dict[Food, list[int]] = defaultdict(list)
+    for idx, r in enumerate(records):
+        by_food[r.food_category].append(idx)
+
+    nat_rates: dict[Food, float] = {}
+    for food in FOODS:
+        sub = [r for r in train_insp if r.food_category == food]
+        if sub:
+            tot_n = sum(r.sample_count for r in sub)
+            tot_k = sum(r.fail_count for r in sub)
+            nat_rates[food] = float(np.clip((tot_k + 0.5) / (tot_n + 1.0), 1e-4, 0.99))
+        else:
+            nat_rates[food] = 0.02
+
+    preds = np.zeros(len(records), dtype=np.float64)
+    for food, idxs in by_food.items():
+        sub_recs = [records[i] for i in idxs]
+        terms = _prepare_terms(sub_recs, food, events, net, params)
+        h_raw = _raw_hazards_for_records(terms, 1.0, 1.0)
+        h0 = -math.log1p(-nat_rates[food])
+        raw_p = -np.expm1(-(h0 + h_raw))
+        for pos, orig_i in enumerate(idxs):
+            preds[orig_i] = float(raw_p[pos])
+    return preds
+
+
+def rolling_origin_evaluate(
+    events: list[ActiveEvent],
+    inspections: list[InspectionRecord],
+    cities: dict[str, City],
+    edges: list[Edge],
+    params: Parameters,
+    logistics: list[LogisticsFlowRecord] | None = None,
+    folds: int = 4,
+) -> dict[str, EvaluationMetrics]:
+    unique_dates = sorted({r.inspection_date for r in inspections if r.adcode in cities})
+    if len(unique_dates) < 2:
+        raise ValueError("Need at least 2 distinct inspection dates for rolling-origin evaluation")
+    eff_folds = max(1, min(folds, len(unique_dates) - 1))
+    blocks = [
+        [unique_dates[int(idx)] for idx in arr]
+        for arr in np.array_split(np.arange(len(unique_dates)), eff_folds + 1)
+    ]
+
+    all_n: list[int] = []
+    all_k: list[int] = []
+    eb_preds: list[float] = []
+    phys_preds: list[float] = []
+    cal_preds: list[float] = []
+
+    for m in range(1, eff_folds + 1):
+        cutoff = blocks[m - 1][-1]
+        test_dates = set(blocks[m])
+        train_insp = [r for r in inspections if r.adcode in cities and r.inspection_date <= cutoff]
+        test_insp = [
+            r for r in inspections if r.adcode in cities and r.inspection_date in test_dates
+        ]
+        if not train_insp or not test_insp:
+            continue
+        train_events = as_of_events(events, cutoff)
+        cal = fit_calibration(
+            train_events,
+            train_insp,
+            cities,
+            edges,
+            params,
+            logistics=logistics,
+            fitted_at=cutoff,
+            data_source_note="rolling_origin_fold",
+        )
+        p_eb = _predict_inspections(test_insp, events, cities, edges, params, cal, use_events=False)
+        p_phys = _predict_uncalibrated_physics(test_insp, train_insp, events, cities, edges, params)
+        p_cal = _predict_inspections(test_insp, events, cities, edges, params, cal, use_events=True)
+        for r, pe, pp, pc in zip(test_insp, p_eb, p_phys, p_cal, strict=True):
+            all_n.append(r.sample_count)
+            all_k.append(r.fail_count)
+            eb_preds.append(float(pe))
+            phys_preds.append(float(pp))
+            cal_preds.append(float(pc))
+
+    n_arr = np.array(all_n, dtype=np.float64)
+    k_arr = np.array(all_k, dtype=np.float64)
+    eb_arr = np.array(eb_preds, dtype=np.float64)
+    phys_arr = np.array(phys_preds, dtype=np.float64)
+    cal_arr = np.array(cal_preds, dtype=np.float64)
+
+    return {
+        "baseline_eb": evaluate_predictions(eb_arr, n_arr, k_arr),
+        "uncalibrated_physics": evaluate_predictions(phys_arr, n_arr, k_arr, baseline_probs=eb_arr),
+        "calibrated_model": evaluate_predictions(cal_arr, n_arr, k_arr, baseline_probs=eb_arr),
+    }

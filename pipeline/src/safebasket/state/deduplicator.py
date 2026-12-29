@@ -1,19 +1,16 @@
 import hashlib
 import logging
-import math
 import re
 from collections.abc import Callable
 from datetime import date
 from functools import lru_cache
-from typing import get_args
 
 import jieba
 from rapidfuzz.fuzz import token_set_ratio
 
-from safebasket.contracts.event import ActiveEvent, Report, Tier
+from safebasket.contracts.event import TIERS, ActiveEvent, Report, resonance_scale
 
 jieba.setLogLevel(logging.WARNING)
-TIERS = dict(zip(get_args(Tier), (0.30, 0.55, 0.85, 1.15), strict=True))
 
 
 @lru_cache(maxsize=2048)
@@ -58,16 +55,11 @@ def activate(r: Report, previous: ActiveEvent | None = None) -> ActiveEvent:
     event_id = previous.event_id if previous else f"evt_{r.incident_date:%Y%m%d}_{origin}_{digest}"
     reports: list[Report] = [previous, r] if previous else [r]
     sources = {s.key: s for report in reports for s in report.media_sources}
-    weighted = round(sum({s.media: s.weight for s in sources.values()}.values()), 3)
-    resonance = min(math.log1p(weighted) / math.log(26), 1.2)
     volume = max(
         (x.involved_volume_kg for x in reports if x.involved_volume_kg is not None), default=None
     )
     tier = max((x.volume_tier for x in reports), key=lambda t: TIERS[t])
-    if volume is not None:
-        scale = 0.7 * min(1.35, max(0.25, math.log10(volume + 10) / 5)) + 0.3 * resonance
-    else:
-        scale = 0.45 * TIERS[tier] + 0.55 * resonance
+    weighted, scale = resonance_scale(sources.values(), volume, tier)
     destinations = {
         d.adcode: d for x in reports for d in x.explicit_destinations if d.adcode != origin
     }

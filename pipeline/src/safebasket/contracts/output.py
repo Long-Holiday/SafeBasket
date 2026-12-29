@@ -23,6 +23,7 @@ class MetaPayload(Version):
     active_event_count: int = Field(ge=0)
     pipeline_status: Status
     degraded_notice: str | None
+    calibration_status: Literal["uncalibrated", "calibrated"] = "uncalibrated"
 
 
 class CitySummary(Contract):
@@ -79,6 +80,10 @@ class Series(Contract):
     trend_7d: Literal["rising", "stable", "falling"]
     scores: list[Score] = Field(min_length=29, max_length=29)
     point_explanations: dict[int, list[Contribution]]
+    calibrated_fail_prob: Unit | None = None
+    baseline_fail_prob: Unit | None = None
+    fail_prob_ci90: tuple[Unit, Unit] | None = None
+    risk_ratio: float | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
@@ -87,6 +92,16 @@ class Series(Contract):
         for index, points in self.point_explanations.items():
             if not 0 <= index < 29 or sum(p.share_pct for p in points) != 100:
                 raise ValueError("Invalid contribution breakdown")
+        calibrated = (
+            self.calibrated_fail_prob,
+            self.baseline_fail_prob,
+            self.fail_prob_ci90,
+            self.risk_ratio,
+        )
+        if any(v is not None for v in calibrated) and any(v is None for v in calibrated):
+            raise ValueError("Incomplete calibrated risk fields")
+        if self.fail_prob_ci90 is not None and self.fail_prob_ci90[0] > self.fail_prob_ci90[1]:
+            raise ValueError("Invalid fail_prob_ci90 interval")
         return self
 
 

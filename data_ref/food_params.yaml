@@ -10,14 +10,15 @@ severity_base:
 supply_levels:
   L1: {max_hops: 0, max_km: 0, diffusion_gain: 0, dist_lag_days: 0.2, explicit_floor: 0, explicit_gain: 0, cutoff: 0}
   L2: {max_hops: 1, max_km: 180, diffusion_gain: 0.35, dist_lag_days: 0.8, explicit_floor: 0.55, explicit_gain: 0.65, cutoff: 0}
-  L3: {max_hops: 3, max_km: null, diffusion_gain: 0.65, dist_lag_days: 1.5, explicit_floor: 0.72, explicit_gain: 0.85, cutoff: 0.04}
-  L4: {max_hops: null, max_km: null, diffusion_gain: 0.90, dist_lag_days: 2.0, explicit_floor: 0.85, explicit_gain: 0.95, cutoff: 0.03}
+  L3: {max_hops: 3, max_km: null, diffusion_gain: 0.65, dist_lag_days: 1.5, explicit_floor: 0.72, explicit_gain: 0.85, cutoff: 0.02}
+  L4: {max_hops: null, max_km: null, diffusion_gain: 0.90, dist_lag_days: 2.0, explicit_floor: 0.85, explicit_gain: 0.95, cutoff: 0.015}
 
 categories:
   fresh_pork:
     label: "鲜猪肉"
     color: "#E11D48"
     cold_chain_radius_km: 450
+    local_retention: 0.45
     weibull_shape_beta: 2.0
     weibull_scale_lambda_days: 6.5
     hazard_align_multiplier: 1.00
@@ -28,6 +29,7 @@ categories:
     label: "冻猪肉"
     color: "#9333EA"
     cold_chain_radius_km: 1800
+    local_retention: 0.20
     weibull_shape_beta: 1.3
     weibull_scale_lambda_days: 28.0
     hazard_align_multiplier: 1.05
@@ -38,6 +40,7 @@ categories:
     label: "叶菜"
     color: "#16A34A"
     cold_chain_radius_km: 300
+    local_retention: 0.55
     weibull_shape_beta: 2.3
     weibull_scale_lambda_days: 4.5
     hazard_align_multiplier: 1.08
@@ -48,6 +51,7 @@ categories:
     label: "耐储果蔬"
     color: "#EA580C"
     cold_chain_radius_km: 1200
+    local_retention: 0.30
     weibull_shape_beta: 1.6
     weibull_scale_lambda_days: 16.0
     hazard_align_multiplier: 0.95
@@ -58,6 +62,7 @@ categories:
     label: "水产"
     color: "#0284C7"
     cold_chain_radius_km: 800
+    local_retention: 0.40
     weibull_shape_beta: 1.9
     weibull_scale_lambda_days: 7.5
     hazard_align_multiplier: 1.10

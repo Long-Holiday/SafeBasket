@@ -1,4 +1,5 @@
 import argparse
+import json
 import logging
 import os
 from collections.abc import Callable
@@ -11,10 +12,12 @@ import httpx
 import networkx as nx
 import yaml
 from googlenewsdecoder import GoogleDecoder
-from pydantic import TypeAdapter
+from pydantic import BaseModel, TypeAdapter
 
+from .contracts.calibration import CalibrationArtifact, InspectionRecord, LogisticsFlowRecord
 from .contracts.event import (
     CST,
+    ActiveEvent,
     Alert,
     Article,
     EventExtractor,
@@ -29,6 +32,7 @@ from .extract.deepseek_client import DeepSeek, InvalidExtraction, Unavailable
 from .extract.evidence import confirmed_no_distribution
 from .extract.prefilter import Rules, cluster, reviewable, usable
 from .ingest.news import Reader, collect
+from .model.calibration import fit_calibration, rolling_origin_evaluate
 from .model.risk_fusion import Forecast
 from .publish.emitter import emit
 from .recording import Recorder, Replay
@@ -270,7 +274,12 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
         state.meta.failures = 0
     elif not args.skip_llm:
         state.meta.failures += 1
-    forecast = Forecast(cities, edges, params, today)
+    calibration = (
+        CalibrationArtifact.model_validate_json(args.calibration.read_bytes())
+        if args.calibration
+        else None
+    )
+    forecast = Forecast(cities, edges, params, today, calibration=calibration)
     state.events = aggregate(
         state.events,
         [*reports, *overrides.add_events],
@@ -285,6 +294,7 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
         active_event_count=len(state.events),
         pipeline_status=status,
         degraded_notice=NOTICES[status],
+        calibration_status="calibrated" if calibration else "uncalibrated",
     )
     if not args.dry_run:
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -305,12 +315,57 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
     return meta
 
 
+def _load_records[T: BaseModel](path: Path, model: type[T]) -> list[T]:
+    raw = path.read_text(encoding="utf-8").strip()
+    if not raw:
+        return []
+    if path.suffix.lower() == ".jsonl":
+        return [model.model_validate_json(line) for line in raw.splitlines() if line.strip()]
+    return TypeAdapter(list[model]).validate_json(raw)  # type: ignore[valid-type]
+
+
+def calibrate_cmd(args: argparse.Namespace) -> str:
+    cities, edges, params = reference(args.ref_dir.resolve())
+    events = _load_records(args.events, ActiveEvent)
+    inspections = _load_records(args.inspections, InspectionRecord)
+    logistics = _load_records(args.logistics, LogisticsFlowRecord) if args.logistics else None
+    metrics = rolling_origin_evaluate(
+        events, inspections, cities, edges, params, logistics=logistics, folds=args.folds
+    )
+    artifact = fit_calibration(
+        events,
+        inspections,
+        cities,
+        edges,
+        params,
+        logistics=logistics,
+        data_source_note=args.note,
+    ).model_copy(update={"validation_summary": metrics})
+    out: Path = args.out.resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(artifact.model_dump_json(indent=2), encoding="utf-8")
+    return json.dumps({k: v.model_dump() for k, v in metrics.items()}, indent=2)
+
+
+def backtest_cmd(args: argparse.Namespace) -> str:
+    cities, edges, params = reference(args.ref_dir.resolve())
+    events = _load_records(args.events, ActiveEvent)
+    inspections = _load_records(args.inspections, InspectionRecord)
+    logistics = _load_records(args.logistics, LogisticsFlowRecord) if args.logistics else None
+    metrics = rolling_origin_evaluate(
+        events, inspections, cities, edges, params, logistics=logistics, folds=args.folds
+    )
+    return json.dumps({k: v.model_dump() for k, v in metrics.items()}, indent=2)
+
+
 def parser() -> argparse.ArgumentParser:
     cli = argparse.ArgumentParser(prog="safebasket")
-    command = cli.add_subparsers(required=True).add_parser("run")
+    sub = cli.add_subparsers(dest="command", required=True)
+    command = sub.add_parser("run")
     command.add_argument("--ref-dir", type=Path, default=ROOT / "data_ref")
     command.add_argument("--state-dir", type=Path)
     command.add_argument("--out-dir", type=Path)
+    command.add_argument("--calibration", type=Path, help="Optional calibrated artifact JSON")
     command.add_argument("--lookback-hours", type=int, choices=(24, 48))
     command.add_argument("--dry-run", action="store_true", help="Offline validation without writes")
     mode = command.add_mutually_exclusive_group()
@@ -324,9 +379,31 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Offline with simulation banner; use isolated state/output",
     )
+
+    cal = sub.add_parser("calibrate")
+    cal.add_argument("--events", type=Path, required=True)
+    cal.add_argument("--inspections", type=Path, required=True)
+    cal.add_argument("--logistics", type=Path)
+    cal.add_argument("--ref-dir", type=Path, default=ROOT / "data_ref")
+    cal.add_argument("--out", type=Path, required=True)
+    cal.add_argument("--folds", type=int, default=4)
+    cal.add_argument("--note", default="Empirical calibration")
+
+    bt = sub.add_parser("backtest")
+    bt.add_argument("--events", type=Path, required=True)
+    bt.add_argument("--inspections", type=Path, required=True)
+    bt.add_argument("--logistics", type=Path)
+    bt.add_argument("--ref-dir", type=Path, default=ROOT / "data_ref")
+    bt.add_argument("--folds", type=int, default=4)
     return cli
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
-    print(run(parser().parse_args(), datetime.now(UTC)).model_dump_json())
+    args = parser().parse_args()
+    if args.command == "calibrate":
+        print(calibrate_cmd(args))
+    elif args.command == "backtest":
+        print(backtest_cmd(args))
+    else:
+        print(run(args, datetime.now(UTC)).model_dump_json())

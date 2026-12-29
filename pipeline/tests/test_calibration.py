@@ -1,0 +1,307 @@
+import json
+from datetime import date, timedelta
+
+import numpy as np
+import pytest
+from pydantic import TypeAdapter
+
+from safebasket.cli import parser, run
+from safebasket.contracts.calibration import (
+    BetaCalibratorParams,
+    InspectionRecord,
+    LogisticsFlowRecord,
+)
+from safebasket.contracts.event import ActiveEvent, Report, Source
+from safebasket.contracts.output import CityRiskPayload, MetaPayload
+from safebasket.model.calibration import (
+    _prior_flow_matrix,
+    _weighted_kl,
+    as_of_events,
+    calibrate_logistics,
+    evaluate_predictions,
+    fit_beta_calibration,
+    fit_calibration,
+    fit_empirical_bayes,
+    rolling_origin_evaluate,
+)
+from safebasket.model.graph_diffusion import Network
+from safebasket.model.risk_fusion import beta_calibrate
+from safebasket.state.deduplicator import activate
+
+
+def test_as_of_events_is_strictly_causal(report):
+    d0 = report.incident_date
+    report.media_sources = [
+        Source(
+            media="地市报", url="https://example.org/early", published_at=d0 + timedelta(days=1)
+        ),
+        Source(
+            media="央视新闻", url="https://example.org/late", published_at=d0 + timedelta(days=4)
+        ),
+    ]
+    report.is_seized_or_recalled = True
+    report.exposure_or_seizure_date = d0 + timedelta(days=3)
+    report.confirmed_no_distribution = False
+    event = activate(report)
+
+    assert as_of_events([event], d0) == []
+    (mid,) = as_of_events([event], d0 + timedelta(days=2))
+    assert not mid.is_seized_or_recalled and mid.exposure_or_seizure_date is None
+    assert len(mid.media_sources) == 1 and mid.scale < event.scale
+    (full,) = as_of_events([event], d0 + timedelta(days=5))
+    assert full.is_seized_or_recalled and len(full.media_sources) == 2
+
+    nd_rep = report.model_copy(
+        update={"explicit_destinations": [], "confirmed_no_distribution": True}
+    )
+    (censored,) = as_of_events([activate(nd_rep)], d0 + timedelta(days=2))
+    assert not censored.is_seized_or_recalled and not censored.confirmed_no_distribution
+
+
+def test_murphy_decomposition_exact_identity_and_beta_monotonicity():
+    probs = np.array([0.05, 0.15, 0.35, 0.65, 0.85])
+    samples = np.array([100.0, 80.0, 60.0, 40.0, 20.0])
+    fails = np.array([3.0, 14.0, 20.0, 28.0, 18.0])
+    metrics = evaluate_predictions(probs, samples, fails, n_bins=5)
+    bin_ids = np.minimum(4, np.floor(probs * 5).astype(int))
+    binned_brier = 0.0
+    total_n = float(samples.sum())
+    for b in range(5):
+        m = bin_ids == b
+        bn = float(samples[m].sum())
+        if bn <= 0:
+            continue
+        p_bar = float((samples[m] * probs[m]).sum() / bn)
+        binned_brier += (
+            float(fails[m].sum()) * (p_bar - 1.0) ** 2
+            + float((samples[m] - fails[m]).sum()) * p_bar**2
+        ) / total_n
+    assert binned_brier == pytest.approx(
+        metrics.reliability - metrics.resolution + metrics.uncertainty, abs=1e-12
+    )
+    assert metrics.roc_auc == pytest.approx(15365.5 / 18011.0, abs=1e-12)
+    assert metrics.top_10pct_lift is not None and metrics.top_10pct_lift > 1.5
+
+    params = fit_beta_calibration(probs, samples, fails)
+    assert params.a >= 0.0 and params.b >= 0.0
+    grid = np.linspace(0.01, 0.99, 50)
+    mapped = beta_calibrate(grid, params)
+    assert np.all(np.diff(mapped) >= -1e-12)
+    identity = beta_calibrate(grid, BetaCalibratorParams())
+    np.testing.assert_allclose(identity, grid, atol=1e-6)
+
+
+def test_empirical_bayes_shrinks_small_samples_more_than_large_samples(refs):
+    cities = refs[0]
+    d = date(2026, 6, 1)
+    inspections = [
+        InspectionRecord(
+            inspection_date=d,
+            adcode="230100",
+            food_category="frozen_pork",
+            sample_count=2000,
+            fail_count=100,
+        ),
+        InspectionRecord(
+            inspection_date=d,
+            adcode="230200",
+            food_category="frozen_pork",
+            sample_count=5,
+            fail_count=2,
+        ),
+        InspectionRecord(
+            inspection_date=d,
+            adcode="110000",
+            food_category="frozen_pork",
+            sample_count=1000,
+            fail_count=10,
+        ),
+        InspectionRecord(
+            inspection_date=d,
+            adcode="310000",
+            food_category="frozen_pork",
+            sample_count=1000,
+            fail_count=15,
+        ),
+    ]
+    p_nat, _, _, prov_posts, city_posts = fit_empirical_bayes(inspections, cities)["frozen_pork"]
+    big_post = city_posts["230100"].mean
+    small_post = city_posts["230200"].mean
+    prov_mean = prov_posts["23"].mean
+    assert abs(big_post - 0.05) < abs(small_post - 0.40)
+    assert min(prov_mean, 0.40) <= small_post <= max(prov_mean, 0.40)
+    assert 0.0 < p_nat < 0.2
+
+
+def test_logistics_calibration_and_end_to_end_cli(tmp_path, refs, monkeypatch):
+    cities, edges, params = refs
+    rng = np.random.default_rng(7)
+    start = date(2026, 1, 1)
+    hubs = ["230100", "410100", "370100", "110000"]
+
+    base_net = Network(cities, edges, params)
+    true_mat = _prior_flow_matrix(
+        "frozen_pork", cities, edges, params, {"23": 1.5, "41": 1.4}, 0.75, 1.35, base_net
+    )
+    flows: list[LogisticsFlowRecord] = []
+    obs_by_origin: dict[int, list[tuple[int, float]]] = {}
+    for e in edges:
+        if e.source in hubs:
+            i, j = base_net.index[e.source], base_net.index[e.target]
+            vol = float(true_mat[i, j] * 50_000.0)
+            if vol >= 5.0:
+                flows.append(
+                    LogisticsFlowRecord(
+                        origin_adcode=e.source,
+                        target_adcode=e.target,
+                        food_category="frozen_pork",
+                        volume_tons=round(vol, 2),
+                        mean_transit_days=e.days,
+                    )
+                )
+                obs_by_origin.setdefault(i, []).append((j, vol))
+
+    hyper, _, out_over = calibrate_logistics(flows, cities, edges, params)
+    mix, r_scale, _ = hyper["frozen_pork"]
+    kl_before = _weighted_kl(
+        _prior_flow_matrix("frozen_pork", cities, edges, params, {}, 0.0, 1.0, base_net),
+        obs_by_origin,
+    )
+    kl_after = _weighted_kl(
+        _prior_flow_matrix(
+            "frozen_pork",
+            cities,
+            edges,
+            params,
+            out_over.get("frozen_pork", {}),
+            mix,
+            r_scale,
+            base_net,
+        ),
+        obs_by_origin,
+    )
+    assert kl_after < kl_before
+
+    events: list[ActiveEvent] = []
+    for i in range(12):
+        origin = hubs[i % len(hubs)]
+        inc = start + timedelta(days=i * 12)
+        rep = Report(
+            title_concise=f"校准测试事件{i}",
+            incident_date=inc,
+            exposure_or_seizure_date=inc + timedelta(days=3),
+            is_seized_or_recalled=True,
+            food_categories=["frozen_pork"],
+            specific_foods=["冻猪肉"],
+            hazard_type="pathogen",
+            hazard_severity=5,
+            supply_chain_level="L3",
+            origin_location=cities[origin].location(),
+            explicit_destinations=[],
+            involved_volume_kg=50_000.0,
+            volume_tier="large_10t_to_100t",
+            plain_summary_for_elderly="测试事件。",
+            confidence=0.9,
+            media_sources=[
+                Source(media="央视新闻", url=f"https://example.org/cal/{i}", published_at=inc)
+            ],
+        )
+        events.append(activate(rep))
+
+    inspections: list[InspectionRecord] = []
+    for w in range(24):
+        day = start + timedelta(days=w * 7 + 3)
+        for code in hubs + ["440100", "510100"]:
+            elevated = any(
+                e.origin_location.adcode == code and 1 <= (day - e.incident_date).days <= 14
+                for e in events
+            )
+            p = 0.25 if elevated else 0.015
+            inspections.append(
+                InspectionRecord(
+                    inspection_date=day,
+                    adcode=code,
+                    food_category="frozen_pork",
+                    sample_count=40,
+                    fail_count=int(rng.binomial(40, p)),
+                )
+            )
+
+    metrics = rolling_origin_evaluate(events, inspections, cities, edges, params, flows, folds=3)
+    cal = metrics["calibrated_model"]
+    phys = metrics["uncalibrated_physics"]
+    assert cal.brier_skill_score > 0.0
+    assert cal.log_loss < phys.log_loss
+    assert cal.ece < phys.ece
+
+    ev_path = tmp_path / "events.json"
+    in_path = tmp_path / "inspections.jsonl"
+    fl_path = tmp_path / "flows.json"
+    art_path = tmp_path / "calibration.json"
+    ev_path.write_bytes(TypeAdapter(list[ActiveEvent]).dump_json(events))
+    in_path.write_text("\n".join(r.model_dump_json() for r in inspections), encoding="utf-8")
+    fl_path.write_bytes(TypeAdapter(list[LogisticsFlowRecord]).dump_json(flows))
+
+    from safebasket.cli import backtest_cmd, calibrate_cmd
+
+    bt_out = json.loads(
+        backtest_cmd(
+            parser().parse_args(
+                [
+                    "backtest",
+                    "--events",
+                    str(ev_path),
+                    "--inspections",
+                    str(in_path),
+                    "--folds",
+                    "3",
+                ]
+            )
+        )
+    )
+    assert "calibrated_model" in bt_out
+    calibrate_cmd(
+        parser().parse_args(
+            [
+                "calibrate",
+                "--events",
+                str(ev_path),
+                "--inspections",
+                str(in_path),
+                "--logistics",
+                str(fl_path),
+                "--out",
+                str(art_path),
+                "--folds",
+                "3",
+            ]
+        )
+    )
+    assert art_path.exists()
+    direct_cal = fit_calibration(events, inspections, cities, edges, params, flows)
+    assert direct_cal.categories["frozen_pork"].event_hazard_scale > 0
+
+    out_dir = tmp_path / "out"
+    state_dir = tmp_path / "state"
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    meta: MetaPayload = run(
+        parser().parse_args(
+            [
+                "run",
+                "--simulation",
+                "--calibration",
+                str(art_path),
+                "--state-dir",
+                str(state_dir),
+                "--out-dir",
+                str(out_dir),
+            ]
+        ),
+        start,
+    )
+    assert meta.calibration_status == "calibrated"
+    harbin = CityRiskPayload.model_validate_json((out_dir / "cities/230100.json").read_bytes())
+    sf = harbin.series["frozen_pork"]
+    assert sf.calibrated_fail_prob is not None and sf.fail_prob_ci90 is not None
+    assert sf.fail_prob_ci90[0] <= sf.fail_prob_ci90[1]
+    assert sf.risk_ratio is not None and sf.risk_ratio > 1.0

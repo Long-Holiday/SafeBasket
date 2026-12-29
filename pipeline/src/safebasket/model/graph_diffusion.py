@@ -4,10 +4,15 @@ import math
 from dataclasses import dataclass
 
 import networkx as nx
+import numpy as np
+from numpy.typing import NDArray
 
+from safebasket.contracts.calibration import CalibrationArtifact
 from safebasket.contracts.event import ActiveEvent
 from safebasket.contracts.output import Propagation
 from safebasket.contracts.reference import City, Diffusion, Edge, Food, Level, Parameters
+
+type Matrix = NDArray[np.float64]
 
 
 @dataclass(frozen=True, order=True)
@@ -15,6 +20,21 @@ class Route:
     cost: float
     days: float
     nodes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class SpreadPath:
+    propagation: Propagation
+    transit_variance: float
+
+
+def _haversine_km(a: City, b: City) -> float:
+    x, y = math.radians(a.lat), math.radians(b.lat)
+    h = (
+        math.sin((x - y) / 2) ** 2
+        + math.cos(x) * math.cos(y) * math.sin(math.radians(a.lon - b.lon) / 2) ** 2
+    )
+    return 12742.0 * math.asin(math.sqrt(min(1.0, h)))
 
 
 def bounded_routes(graph: nx.DiGraph[str], origin: str, rule: Diffusion) -> dict[str, Route]:
@@ -35,32 +55,184 @@ def bounded_routes(graph: nx.DiGraph[str], origin: str, rule: Diffusion) -> dict
     return best
 
 
+@dataclass
+class _FoodFlow:
+    graph: nx.DiGraph[str]
+    q: Matrix
+    d: Matrix
+    km: Matrix
+    qd: Matrix
+    qd2: Matrix
+    local_retention: NDArray[np.float64]
+
+
 class Network:
-    def __init__(self, cities: dict[str, City], edges: list[Edge], params: Parameters):
+    def __init__(
+        self,
+        cities: dict[str, City],
+        edges: list[Edge],
+        params: Parameters,
+        calibration: CalibrationArtifact | None = None,
+    ):
         self.cities = cities
         self.params = params
         self.edges = edges
+        self.calibration = calibration
+        self.codes = tuple(sorted(cities))
+        self.index = {code: i for i, code in enumerate(self.codes)}
+        self.pops = np.array(
+            [float(cities[c].population or 5_000_000) for c in self.codes], dtype=np.float64
+        )
+        self.is_hub = np.array([cities[c].hub for c in self.codes], dtype=bool)
+        self.eta = np.where(
+            self.is_hub, params.hub_transshipment, params.nonhub_transshipment
+        ).astype(np.float64)
+        self._dist_matrix: Matrix | None = None
+        self._intervening: Matrix | None = None
+        self._flows: dict[Food, _FoodFlow] = {}
         self.graphs: dict[Food, nx.DiGraph[str]] = {}
         self.routes: dict[tuple[str, Food, Level], dict[str, Route]] = {}
+        self._multi: dict[tuple[str, Food, Level], dict[str, tuple[float, float, float]]] = {}
+
+    def _pair_distances(self) -> tuple[Matrix, Matrix]:
+        if self._dist_matrix is None or self._intervening is None:
+            lats = np.radians([self.cities[c].lat for c in self.codes])
+            lons = np.radians([self.cities[c].lon for c in self.codes])
+            dlat = lats[:, None] - lats[None, :]
+            dlon = lons[:, None] - lons[None, :]
+            h = (
+                np.sin(dlat / 2) ** 2
+                + np.cos(lats)[:, None] * np.cos(lats)[None, :] * np.sin(dlon / 2) ** 2
+            )
+            dist = 12742.0 * np.arcsin(np.sqrt(np.clip(h, 0.0, 1.0)))
+            n = len(self.codes)
+            intervening = np.zeros((n, n), dtype=np.float64)
+            for i in range(n):
+                order = np.argsort(dist[i], kind="mergesort")
+                cum = np.cumsum(self.pops[order])
+                s_vals = np.maximum(0.0, cum - self.pops[order] - self.pops[i])
+                intervening[i, order] = s_vals
+            self._dist_matrix = dist
+            self._intervening = intervening
+        return self._dist_matrix, self._intervening
+
+    def _flow(self, food: Food) -> _FoodFlow:
+        if food in self._flows:
+            return self._flows[food]
+        n = len(self.codes)
+        cfg = self.params.categories[food]
+        cat_cal = self.calibration.categories[food] if self.calibration else None
+        radius = cfg.cold_chain_radius_km * (cat_cal.radius_scale if cat_cal else 1.0)
+        mix = cat_cal.flow_radiation_mix if cat_cal else self.params.flow_radiation_mix
+        prior_tons = cat_cal.logistics_prior_tons if cat_cal else 500.0
+        outbound: dict[str, float] = dict(self.params.outbound.get(food, {}))
+        if self.calibration:
+            outbound.update(self.calibration.outbound_overrides.get(food, {}))
+
+        edge_map: dict[tuple[int, int], tuple[float, float]] = {}
+        for e in self.edges:
+            edge_map[self.index[e.source], self.index[e.target]] = (e.km, e.days)
+
+        obs_volume: dict[tuple[int, int], float] = {}
+        obs_days: dict[tuple[int, int], float] = {}
+        if self.calibration:
+            for obs in self.calibration.logistics_edges:
+                if obs.food_category != food:
+                    continue
+                pair = (self.index[obs.source], self.index[obs.target])
+                obs_volume[pair] = obs_volume.get(pair, 0.0) + obs.observed_tons
+                if obs.mean_transit_days is not None:
+                    prev_v = obs_volume[pair] - obs.observed_tons
+                    prev_d = obs_days.get(pair, obs.mean_transit_days)
+                    obs_days[pair] = (
+                        prev_d * prev_v + obs.mean_transit_days * obs.observed_tons
+                    ) / obs_volume[pair]
+                if pair not in edge_map:
+                    a, b = self.cities[obs.source], self.cities[obs.target]
+                    plateau = {a.adcode[:2], b.adcode[:2]} & {"54", "63"}
+                    detour = 1.50 if plateau else 1.35 if a.province != b.province else 1.20
+                    km_est = max(1.0, _haversine_km(a, b) * detour)
+                    edge_map[pair] = (km_est, (km_est / 65.0 + 4.0) / 24.0)
+
+        f_grav = np.zeros((n, n), dtype=np.float64)
+        km_mat = np.zeros((n, n), dtype=np.float64)
+        d_mat = np.zeros((n, n), dtype=np.float64)
+        tau0 = 50.0
+        o_exp = self.params.flow_origin_exp
+        d_exp = self.params.flow_dest_exp
+        hub_boost = self.params.hub_capacity_boost
+
+        for (i, j), (km, days) in edge_map.items():
+            alpha = outbound.get(self.codes[i][:2], 1.0)
+            hi = 1.0 + hub_boost if self.is_hub[i] else 1.0
+            pi = self.pops[i] / 5_000_000.0
+            pj = self.pops[j] / 5_000_000.0
+            f_grav[i, j] = alpha * hi * (pi**o_exp) * (pj**d_exp) * math.exp(-km / radius)
+            km_mat[i, j] = km
+            v_obs = obs_volume.get((i, j), 0.0)
+            if v_obs > 0 and (i, j) in obs_days:
+                d_mat[i, j] = (tau0 * days + v_obs * obs_days[i, j]) / (tau0 + v_obs)
+            else:
+                d_mat[i, j] = days
+
+        g_sum = float(f_grav.sum())
+        f_prior = f_grav / g_sum if g_sum > 0 else f_grav
+        if mix > 0:
+            _, s_mat = self._pair_distances()
+            f_rad = np.zeros((n, n), dtype=np.float64)
+            for i, j in edge_map:
+                alpha = outbound.get(self.codes[i][:2], 1.0)
+                pi, pj, sij = self.pops[i], self.pops[j], s_mat[i, j]
+                denom = (pi + sij) * (pi + pj + sij)
+                f_rad[i, j] = alpha * (pi * pj) / denom if denom > 0 else 0.0
+            r_sum = float(f_rad.sum())
+            if r_sum > 0:
+                f_prior = (1.0 - mix) * f_prior + mix * (f_rad / r_sum)
+
+        f_fused = prior_tons * f_prior
+        for (i, j), v_obs in obs_volume.items():
+            f_fused[i, j] += v_obs
+
+        r_local = np.clip(
+            cfg.local_retention * np.where(self.is_hub, 0.85, 1.0), 0.08, 0.85
+        ).astype(np.float64)
+        inflow = f_fused.sum(axis=0)
+        q = np.divide(
+            f_fused * (1.0 - r_local)[None, :],
+            inflow[None, :],
+            out=np.zeros_like(f_fused),
+            where=inflow[None, :] > 0,
+        )
+
+        graph: nx.DiGraph[str] = nx.DiGraph()
+        graph.add_nodes_from(self.codes)
+        for i, j in edge_map:
+            q_ij = float(q[i, j])
+            graph.add_edge(
+                self.codes[i],
+                self.codes[j],
+                cost=-math.log(max(1e-6, q_ij)),
+                days=float(d_mat[i, j]),
+                km=float(km_mat[i, j]),
+            )
+
+        qd = q * d_mat
+        qd2 = q * (d_mat**2)
+        flow = _FoodFlow(
+            graph=graph,
+            q=q,
+            d=d_mat,
+            km=km_mat,
+            qd=qd,
+            qd2=qd2,
+            local_retention=r_local,
+        )
+        self._flows[food] = flow
+        self.graphs[food] = graph
+        return flow
 
     def graph(self, food: Food) -> nx.DiGraph[str]:
-        if food not in self.graphs:
-            graph: nx.DiGraph[str] = nx.DiGraph()
-            graph.add_nodes_from(self.cities)
-            radius = self.params.categories[food].cold_chain_radius_km
-            for e in self.edges:
-                pop = self.cities[e.target].population or 5_000_000
-                alpha = self.params.outbound.get(food, {}).get(e.source[:2], 1.0)
-                affinity = alpha * (pop / 5_000_000) ** 0.25 * math.exp(-e.km / radius)
-                graph.add_edge(
-                    e.source,
-                    e.target,
-                    cost=-math.log(min(0.95, max(0.02, affinity))),
-                    days=e.days,
-                    km=e.km,
-                )
-            self.graphs[food] = graph
-        return self.graphs[food]
+        return self._flow(food).graph
 
     def paths(self, origin: str, food: Food, level: Level) -> dict[str, Route]:
         key = origin, food, level
@@ -82,39 +254,118 @@ class Network:
             self.routes[key] = paths
         return self.routes[key]
 
-    def spread(self, event: ActiveEvent, food: Food) -> dict[str, Propagation]:
+    def multipath(
+        self, origin: str, food: Food, level: Level
+    ) -> dict[str, tuple[float, float, float]]:
+        key = origin, food, level
+        if key in self._multi:
+            return self._multi[key]
+        if level == "L1":
+            self._multi[key] = {}
+            return {}
+        flow = self._flow(food)
+        rule = self.params.supply_levels[level]
+        u = self.index[origin]
+        max_hops = rule.max_hops if rule.max_hops is not None else 8
+        if rule.max_km is not None:
+            mask = (flow.km > 0) & (flow.km <= rule.max_km)
+            q = np.where(mask, flow.q, 0.0)
+            qd = np.where(mask, flow.qd, 0.0)
+            qd2 = np.where(mask, flow.qd2, 0.0)
+        else:
+            q, qd, qd2 = flow.q, flow.qd, flow.qd2
+
+        w = q[u].copy()
+        w[u] = 0.0
+        t1 = qd[u].copy()
+        t1[u] = 0.0
+        t2 = qd2[u].copy()
+        t2[u] = 0.0
+
+        total_w = w.copy()
+        total_t1 = t1.copy()
+        total_t2 = t2.copy()
+        for _ in range(max_hops - 1):
+            if float(w.max()) < 1e-6:
+                break
+            m = w * self.eta
+            tm = t1 * self.eta
+            vm = t2 * self.eta
+            w_next = m @ q
+            t1_next = tm @ q + m @ qd
+            t2_next = vm @ q + 2.0 * (tm @ qd) + m @ qd2
+            w_next[u] = 0.0
+            t1_next[u] = 0.0
+            t2_next[u] = 0.0
+            total_w += w_next
+            total_t1 += t1_next
+            total_t2 += t2_next
+            w, t1, t2 = w_next, t1_next, t2_next
+
+        result: dict[str, tuple[float, float, float]] = {}
+        for j, code in enumerate(self.codes):
+            if j == u:
+                continue
+            hit = float(total_w[j])
+            if hit <= 0.0:
+                continue
+            hit = min(hit, float(1.0 - flow.local_retention[j]))
+            mean_d = float(total_t1[j] / total_w[j])
+            var_d = max(0.0, float(total_t2[j] / total_w[j]) - mean_d * mean_d)
+            result[code] = (hit, mean_d, var_d)
+        self._multi[key] = result
+        return result
+
+    def spread_with_variance(self, event: ActiveEvent, food: Food) -> dict[str, SpreadPath]:
         origin = event.origin_location.adcode
         level = event.supply_chain_level
         rule = self.params.supply_levels[level]
         result = {
-            origin: Propagation(
-                relation="local",
-                path_cities=[self.cities[origin].short],
-                estimated_transit_days=0,
-                transfer_weight=1,
+            origin: SpreadPath(
+                propagation=Propagation(
+                    relation="local",
+                    path_cities=[self.cities[origin].short],
+                    estimated_transit_days=0,
+                    transfer_weight=1,
+                ),
+                transit_variance=0.0,
             )
         }
         if level == "L1":
             return result
         explicit = {d.adcode for d in event.explicit_destinations}
+        multi = self.multipath(origin, food, level)
         paths = self.paths(origin, food, level)
-        for target in sorted((paths.keys() | explicit) - {origin}):
+        for target in sorted((multi.keys() | explicit) - {origin}):
+            metrics = multi.get(target)
+            if metrics is None and target in explicit:
+                metrics = self.multipath(origin, food, "L4").get(target)
             route = paths.get(target)
             if route is None:
                 route = self.paths(origin, food, "L4").get(target)
             if route is None:
                 raise ValueError(f"Unreachable named destination: {target}")
-            rate = math.exp(-route.cost)
+            hit_prob = metrics[0] if metrics is not None else math.exp(-route.cost)
+            mean_days = metrics[1] if metrics is not None else route.days
+            var_days = metrics[2] if metrics is not None else 0.0
             if target in explicit:
-                weight = max(rule.explicit_floor, rule.explicit_gain * rate)
+                weight = max(rule.explicit_floor, min(0.95, rule.explicit_gain * hit_prob))
             else:
-                weight = rule.diffusion_gain * rate
+                weight = min(0.95, rule.diffusion_gain * hit_prob)
                 if weight < rule.cutoff:
                     continue
-            result[target] = Propagation(
-                relation="explicit_destination" if target in explicit else "inferred",
-                path_cities=[self.cities[n].short for n in route.nodes],
-                estimated_transit_days=route.days,
-                transfer_weight=weight,
+            result[target] = SpreadPath(
+                propagation=Propagation(
+                    relation="explicit_destination" if target in explicit else "inferred",
+                    path_cities=[self.cities[n].short for n in route.nodes],
+                    estimated_transit_days=mean_days,
+                    transfer_weight=weight,
+                ),
+                transit_variance=var_days,
             )
         return result
+
+    def spread(self, event: ActiveEvent, food: Food) -> dict[str, Propagation]:
+        return {
+            code: item.propagation for code, item in self.spread_with_variance(event, food).items()
+        }
