@@ -1,0 +1,82 @@
+name: SafeBasket backend
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      skip_llm:
+        type: boolean
+        default: false
+        description: Recompute from snapshot only
+      lookback_hours:
+        type: choice
+        options: ['auto', '24', '48']
+        default: auto
+        description: RSS lookback hours
+concurrency:
+  group: safebasket-pipeline
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  pipeline:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - name: Restore snapshot (only an absent ref permits cold start)
+        run: |
+          mkdir .state
+          ref=refs/heads/state-snapshot
+          previous=$(git ls-remote --heads origin "$ref" | cut -f1)
+          if [ -n "$previous" ]; then
+            git fetch --depth=1 origin "$ref"
+            for file in events_active.json run_meta.json url_seen.json pending.json; do
+              if [ "$file" = pending.json ] && ! git cat-file -e "$previous:$file"; then continue; fi
+              git show "$previous:$file" > ".state/$file"
+            done
+          fi
+          echo "PREVIOUS=$previous" >> "$GITHUB_ENV"
+          echo "WEEKDAY=$(date -u +%u)" >> "$GITHUB_ENV"
+        shell: bash
+      - run: cd pipeline && uv sync --locked --no-dev
+      - name: Compute static data
+        shell: bash
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_MODEL: ${{ vars.DEEPSEEK_MODEL }}
+          SKIP: ${{ inputs.skip_llm }}
+          HOURS: ${{ inputs.lookback_hours }}
+        run: |
+          args=()
+          if [ "$SKIP" = true ]; then args+=(--skip-llm); fi
+          if [[ "$HOURS" =~ ^(24|48)$ ]]; then args+=(--lookback-hours "$HOURS"); fi
+          pipeline/.venv/bin/safebasket run --out-dir dist/data "${args[@]}"
+      - name: Write parentless snapshot with compare-and-swap
+        shell: bash
+        run: |
+          git config user.name safebasket-bot
+          git config user.email bot@safebasket.local
+          export GIT_INDEX_FILE="$RUNNER_TEMP/snapshot-index"
+          git add -f .state/*.json
+          tree=$(git write-tree --prefix=.state/)
+          commit=$(git commit-tree "$tree" -m "state: $GITHUB_RUN_ID")
+          git push --force-with-lease="refs/heads/state-snapshot:$PREVIOUS" origin "$commit:refs/heads/state-snapshot"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: safebasket-data
+          path: dist/data
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: env.WEEKDAY == '7'
+        with:
+          name: active-events
+          path: .state/events_active.json
+          include-hidden-files: true
+          retention-days: 30

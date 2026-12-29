@@ -1,0 +1,76 @@
+from datetime import timedelta
+
+import pytest
+from pydantic import ValidationError
+
+from safebasket.cli import parser, run
+from safebasket.contracts.output import CityRiskPayload, SummaryPayload
+from safebasket.state.deduplicator import activate
+from safebasket.state.repository import FileStore, Snapshot
+
+
+def test_full_run_offline_replay_and_corrupt_snapshot(tmp_path, now, report, monkeypatch):
+    out = tmp_path / "output"
+    state = tmp_path / "state"
+    args = parser().parse_args(["run", "--state-dir", str(state), "--out-dir", str(out)])
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    state.mkdir()
+    snapshot = Snapshot(events=[activate(report)], seen={"a" * 64: now.date() - timedelta(days=1)})
+    FileStore(state).save(snapshot)
+    meta = run(args, now)
+    assert meta.pipeline_status == "degraded_llm" and meta.active_event_count == 1
+    assert not FileStore(state).load().seen
+    summary = SummaryPayload.model_validate_json((out / "summary.json").read_bytes())
+    assert {p.stem for p in (out / "cities").iterdir()} == summary.cities.keys()
+    path = out / "cities/140100.json"
+    city = CityRiskPayload.model_validate_json(path.read_bytes())
+    assert city.data_version == summary.data_version == meta.data_version
+    frozen = city.series["frozen_pork"]
+    assert summary.cities["140100"].today_max_score == frozen.scores[14] > 0
+    (point,) = frozen.point_explanations[14]
+    assert city.events[point.event_id].propagation.relation == "explicit_destination"
+    original = path.read_bytes()
+    args.skip_llm = True
+    run(args, now)
+    assert path.read_bytes() == original
+    run(args, now + timedelta(days=1))
+    next_city = CityRiskPayload.model_validate_json(path.read_bytes())
+    assert next_city.series["frozen_pork"].scores[:-1] == frozen.scores[1:]
+    version = (out / "meta.json").read_bytes()
+    (state / "events_active.json").write_text("[")
+    with pytest.raises(ValidationError):
+        run(args, now + timedelta(days=2))
+    assert (out / "meta.json").read_bytes() == version
+
+
+def test_complete_outage_keeps_last_success_and_catches_up(tmp_path, now, report, monkeypatch):
+    state = tmp_path / "state"
+    state.mkdir()
+    data = Snapshot(events=[activate(report)])
+    data.meta.last_success = now - timedelta(hours=13)
+    FileStore(state).save(data)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "offline")
+
+    def fail(client, queries, hours):
+        assert hours == 48 and len(queries) == 6
+        return [], 6
+
+    monkeypatch.setattr("safebasket.cli.collect", fail)
+    args = parser().parse_args(
+        ["run", "--state-dir", str(state), "--out-dir", str(tmp_path / "data")]
+    )
+    meta = run(args, now)
+    result = FileStore(state).load()
+    assert meta.pipeline_status == "degraded_ingest" and meta.active_event_count == 1
+    assert result.meta.last_success == data.meta.last_success and result.meta.failures == 1
+
+
+def test_simulation_never_reads_or_writes_real_state(tmp_path, now):
+    state = tmp_path / "state"
+    out = tmp_path / "data"
+    args = parser().parse_args(
+        ["run", "--simulation", "--dry-run", "--state-dir", str(state), "--out-dir", str(out)]
+    )
+    meta = run(args, now - timedelta(days=365))
+    assert meta.pipeline_status == "simulation" and meta.active_event_count == 1
+    assert not out.exists() and not state.exists()

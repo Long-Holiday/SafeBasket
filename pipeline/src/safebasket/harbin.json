@@ -1,0 +1,27 @@
+{
+  "is_valid_food_safety_alert": true,
+  "event_type": "active_incident",
+  "reject_reason": null,
+  "title_concise": "哈尔滨大型冷库查获涉病死及过期篡改日期猪肉并流向华北",
+  "incident_date": "2026-12-24",
+  "exposure_or_seizure_date": "2026-12-26",
+  "is_seized_or_recalled": true,
+  "food_categories": ["frozen_pork", "fresh_pork"],
+  "specific_foods": ["冷链冻猪排", "白条猪肉"],
+  "hazard_type": "pathogen_and_spoilage",
+  "hazard_severity": 4,
+  "supply_chain_level": "L3",
+  "origin_location": {
+    "province": "黑龙江省",
+    "city": "哈尔滨市",
+    "adcode": "230100"
+  },
+  "explicit_destinations": [
+    {"province": "吉林省", "city": "长春市", "adcode": "220100"},
+    {"province": "山西省", "city": "太原市", "adcode": "140100"}
+  ],
+  "involved_volume_kg": 48000,
+  "volume_tier": "large_10t_to_100t",
+  "plain_summary_for_elderly": "哈尔滨某大型冷链批发库查出约48吨问题冻猪肉及部分冷鲜肉，已有部分批次经冷链发往太原等地批发市场，监管部门正在追查下架。",
+  "confidence": 0.92
+}
