@@ -305,7 +305,7 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
             dir=None if args.dry_run or args.simulation else directory.parent
         ) as snapshot,
     ):
-        emit(Path(tmp), meta, set(cities), forecast.compute(state.events))
+        emit(Path(tmp), meta, set(cities), state.events, forecast.compute(state.events))
         FileStore(Path(snapshot)).save(state)
         if not args.dry_run:
             install(Path(tmp), out)

@@ -15,7 +15,14 @@ from safebasket.contracts.calibration import (
     SeasonalHarmonic,
 )
 from safebasket.contracts.event import ActiveEvent
-from safebasket.contracts.output import TODAY, Contribution, Propagation, Resonance, Series, Trace
+from safebasket.contracts.output import (
+    TODAY,
+    Contribution,
+    EventBrief,
+    Propagation,
+    Series,
+    Trace,
+)
 from safebasket.contracts.reference import FOODS, City, Edge, Food, Parameters
 
 from .graph_diffusion import Network
@@ -76,23 +83,10 @@ def explain(impact: Impact, day: int, share: int) -> Contribution:
 
 
 def trace(impact: Impact, food: Food) -> Trace:
-    e = impact.event
-    sources = sorted(e.media_sources, key=lambda m: (-m.weight, m.url))
     return Trace(
-        title=e.title_concise,
-        origin_adcode=e.origin_location.adcode,
-        origin_city=e.origin_location.city,
-        supply_chain_level=e.supply_chain_level,
-        hazard_severity=e.hazard_severity,
-        incident_date=e.incident_date,
-        seizure_date=e.exposure_or_seizure_date if e.is_seized_or_recalled else None,
-        is_seized=e.is_seized_or_recalled,
+        **dict(EventBrief.of(impact.event)),
         propagation=impact.propagation,
         propagation_by_category={food: impact.propagation},
-        media_resonance=Resonance(
-            article_count=len(sources), weighted_score=e.weighted_score, top_sources=sources[:3]
-        ),
-        plain_summary=e.plain_summary_for_elderly,
     )
 
 

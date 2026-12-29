@@ -4,7 +4,12 @@ import pytest
 from pydantic import ValidationError
 
 from safebasket.cli import parser, run
-from safebasket.contracts.output import CityRiskPayload, SummaryPayload
+from safebasket.contracts.output import (
+    CityRiskPayload,
+    EventsPayload,
+    SummaryPayload,
+    TimelinePayload,
+)
 from safebasket.state.deduplicator import activate
 from safebasket.state.repository import FileStore, Snapshot
 
@@ -29,6 +34,13 @@ def test_full_run_offline_replay_and_corrupt_snapshot(tmp_path, now, report, mon
     assert summary.cities["140100"].today_max_score == frozen.scores[14] > 0
     (point,) = frozen.point_explanations[14]
     assert city.events[point.event_id].propagation.relation == "explicit_destination"
+    timeline = TimelinePayload.model_validate_json((out / "timeline.json").read_bytes())
+    assert timeline.scores["frozen_pork"]["140100"] == frozen.scores
+    assert "aquatic" in timeline.scores and not timeline.scores["aquatic"]
+    (digest,) = EventsPayload.model_validate_json((out / "events.json").read_bytes()).events
+    reach = {item.adcode: item for item in digest.reach}
+    assert digest.event_id == point.event_id and reach["230100"].relation == "local"
+    assert reach["140100"].peak_score >= point.contribution_score
     original = path.read_bytes()
     args.skip_llm = True
     run(args, now)

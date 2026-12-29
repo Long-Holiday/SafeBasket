@@ -1,12 +1,13 @@
 from datetime import date, timedelta
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, PlainSerializer, model_validator
 
-from .event import Source
+from .event import ActiveEvent, Source
 from .reference import FOODS, Adcode, Contract, Food, Level, Text, Unit
 
 type Score = Annotated[int, Field(ge=0, le=100, strict=True)]
+type Scores = Annotated[list[Score], Field(min_length=29, max_length=29)]
 Band = Literal["low", "medium", "high"]
 Status = Literal["healthy", "degraded_ingest", "degraded_llm", "simulation"]
 TODAY = 14
@@ -39,11 +40,19 @@ class SummaryPayload(Version):
     cities: dict[Adcode, CitySummary] = Field(min_length=340, max_length=340)
 
 
+Relation = Literal["local", "explicit_destination", "inferred"]
+type TransitDays = Annotated[
+    float, Field(ge=0), PlainSerializer(lambda days: round(days, 2), when_used="json")
+]
+
+
 class Propagation(Contract):
-    relation: Literal["local", "explicit_destination", "inferred"]
+    relation: Relation
     path_cities: list[Text] = Field(min_length=1)
-    estimated_transit_days: float = Field(ge=0)
-    transfer_weight: Unit
+    estimated_transit_days: TransitDays
+    transfer_weight: Annotated[
+        Unit, PlainSerializer(lambda weight: round(weight, 4), when_used="json")
+    ]
 
 
 class Resonance(Contract):
@@ -52,7 +61,7 @@ class Resonance(Contract):
     top_sources: list[Source] = Field(min_length=1, max_length=3)
 
 
-class Trace(Contract):
+class EventBrief(Contract):
     title: Text
     origin_adcode: Adcode
     origin_city: Text
@@ -61,10 +70,56 @@ class Trace(Contract):
     incident_date: date
     seizure_date: date | None
     is_seized: bool
-    propagation: Propagation
-    propagation_by_category: dict[Food, Propagation]
     media_resonance: Resonance
     plain_summary: Text
+
+    @classmethod
+    def of(cls, event: ActiveEvent) -> "EventBrief":
+        sources = sorted(event.media_sources, key=lambda m: (-m.weight, m.url))
+        return EventBrief(
+            title=event.title_concise,
+            origin_adcode=event.origin_location.adcode,
+            origin_city=event.origin_location.city,
+            supply_chain_level=event.supply_chain_level,
+            hazard_severity=event.hazard_severity,
+            incident_date=event.incident_date,
+            seizure_date=event.exposure_or_seizure_date if event.is_seized_or_recalled else None,
+            is_seized=event.is_seized_or_recalled,
+            media_resonance=Resonance(
+                article_count=len(sources),
+                weighted_score=event.weighted_score,
+                top_sources=sources[:3],
+            ),
+            plain_summary=event.plain_summary_for_elderly,
+        )
+
+
+class Trace(EventBrief):
+    propagation: Propagation
+    propagation_by_category: dict[Food, Propagation]
+
+
+class Reach(Contract):
+    adcode: Adcode
+    peak_score: Score
+    relation: Relation
+    estimated_transit_days: TransitDays
+
+
+class EventDigest(EventBrief):
+    event_id: Text
+    food_categories: list[Food] = Field(min_length=1)
+    is_contained: bool
+    reach: list[Reach]
+
+
+class EventsPayload(Version):
+    events: list[EventDigest]
+
+
+class TimelinePayload(Version):
+    dates: list[date] = Field(min_length=29, max_length=29)
+    scores: dict[Food, dict[Adcode, Scores]]
 
 
 class Contribution(Contract):
@@ -78,7 +133,7 @@ class Series(Contract):
     label: Text
     today_score: Score
     trend_7d: Literal["rising", "stable", "falling"]
-    scores: list[Score] = Field(min_length=29, max_length=29)
+    scores: Scores
     point_explanations: dict[int, list[Contribution]]
     calibrated_fail_prob: Unit | None = None
     baseline_fail_prob: Unit | None = None

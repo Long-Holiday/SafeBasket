@@ -41,6 +41,8 @@ uv run python scripts/evaluate_recordings.py ../.recordings/20261229 ../.recordi
 
 ## 数据契约与运维
 
+产物目录包含 `meta.json`、`summary.json`、`cities/{adcode}.json`、`timeline.json`（各品类有风险城市的 29 天分数）和 `events.json`（全国活跃事件及其波及城市）。
+
 `meta.json` 指向本批次，`summary.json` 包含 340 城概览，`cities/{adcode}.json` 包含 5 类食材从 D−14 到 D+14 的 29 个日点。读取时核对三个文件的 `data_version`（UTC 精确到秒），不同则重新获取。生成后先全量校验，再逐文件替换，最后更新 `meta.json`；整批原子上线应由静态托管层完成。
 
 `pipeline_status` 为 `healthy`、`degraded_ingest`、`degraded_llm` 或 `simulation`。调用方必须展示非健康提示。低分或零分仅表示已收录事件的模型信号弱，**不代表检测合格或购买安全**。`peak_7d_score` 包含今天至 D+7；`trend_7d` 对比 D+7 与今天，相差至少 5 分才标记升降。分值达到 10 的当日、未来和部分历史拐点带归因；`propagation_by_category` 区分同一事件在不同食材上的路径。只把 `explicit_destination` 解读为报道提及目的地，中转节点和时间始终是估算。展示新闻标题、摘要时使用纯文本，不渲染为 HTML。
