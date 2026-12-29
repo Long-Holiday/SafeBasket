@@ -11,3 +11,5 @@ __pycache__/
 .env
 web/public/data/
 dist/
+node_modules/
+web/test-results/

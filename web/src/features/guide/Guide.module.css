@@ -1,0 +1,32 @@
+.guide {
+  background: var(--ground);
+}
+.inner {
+  max-width: var(--page);
+  margin: 0 auto;
+  padding: 3rem var(--gutter) 4rem;
+}
+.inner > p {
+  max-width: 44em;
+  color: var(--ink-soft);
+}
+.guide h2 {
+  margin: 0;
+  font-size: 1.3rem;
+}
+.guide ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 1.6rem 2.4rem;
+  margin: 1.2rem 0 2rem;
+  padding: 0;
+  list-style: none;
+}
+.guide li p {
+  margin: 0;
+}
+.guide li p:first-child {
+  display: flex;
+  gap: 0.8rem;
+  margin-bottom: 0.3rem;
+}

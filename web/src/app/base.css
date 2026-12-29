@@ -1,0 +1,121 @@
+:root {
+  color-scheme: light;
+  --ground: #edf2ee;
+  --surface: #ffffff;
+  --card-rest: #d2ded6;
+  --ink: #10201a;
+  --ink-soft: #42534a;
+  --line: #dce4de;
+  --line-strong: #b4c2b9;
+  --low: #0b5a3a;
+  --on-low: #ffffff;
+  --low-mark: #0b5a3a;
+  --on-low-mark: #ffffff;
+  --low-wash: #ffffff;
+  --medium: #f7b51c;
+  --on-medium: #10201a;
+  --medium-wash: #fdf3d6;
+  --high: #a3171a;
+  --on-high: #ffffff;
+  --high-mark: #a3171a;
+  --on-high-mark: #ffffff;
+  --high-wash: #fae3df;
+  --tone-0: #dfe7e1;
+  --tone-1: #f3e8bf;
+  --tone-2: #f3cf63;
+  --tone-3: #dd8412;
+  --tone-4: #a3171a;
+  --page: 76rem;
+  --gutter: clamp(1rem, 4vw, 2.4rem);
+  --tap: 48px;
+  --round: 0.5rem;
+  --round-lg: 0.8rem;
+  --small: 0.89rem;
+  font-size: 18px;
+}
+:root[data-large] {
+  font-size: 22px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --ground: #0d1512;
+    --surface: #151f1a;
+    --card-rest: #2f3e36;
+    --ink: #eaf2ec;
+    --ink-soft: #b3c1b8;
+    --line: #2b3831;
+    --line-strong: #4b5c52;
+    --low-mark: #6cc39a;
+    --on-low-mark: #10201a;
+    --high-mark: #ff6a5c;
+    --on-high-mark: #10201a;
+    --low-wash: #151f1a;
+    --medium-wash: #342b12;
+    --high-wash: #3d1e1c;
+    --tone-0: #2b3831;
+    --tone-1: #57502f;
+    --tone-2: #8f7424;
+    --tone-3: #e59a1f;
+    --tone-4: #ff6a5c;
+  }
+}
+[data-band="low"] {
+  --band: var(--low-mark);
+  --on-band: var(--on-low-mark);
+  --band-wash: var(--low-wash);
+  --field: var(--low);
+  --on-field: var(--on-low);
+}
+[data-band="medium"] {
+  --band: var(--medium);
+  --on-band: var(--on-medium);
+  --band-wash: var(--medium-wash);
+  --field: var(--medium);
+  --on-field: var(--on-medium);
+}
+[data-band="high"] {
+  --band: var(--high-mark);
+  --on-band: var(--on-high-mark);
+  --band-wash: var(--high-wash);
+  --field: var(--high);
+  --on-field: var(--on-high);
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font-family:
+    system-ui, -apple-system, "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei",
+    "Noto Sans CJK SC", sans-serif;
+  line-height: 1.7;
+  -webkit-text-size-adjust: 100%;
+}
+button {
+  min-height: var(--tap);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+a {
+  color: inherit;
+}
+summary {
+  list-style: none;
+}
+:focus-visible {
+  outline: 3px solid currentColor;
+  outline-offset: 3px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

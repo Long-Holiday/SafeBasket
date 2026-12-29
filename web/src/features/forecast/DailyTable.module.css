@@ -1,0 +1,43 @@
+.table {
+  margin-top: 1rem;
+}
+.table summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.3em;
+  cursor: pointer;
+}
+.scroll {
+  max-height: 26rem;
+  overflow: auto;
+}
+.table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.table th,
+.table td {
+  padding: 0.45rem 0.7rem;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+}
+.table th:first-child {
+  text-align: left;
+}
+.table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+}
+.table td:not([data-band="low"]) {
+  background: var(--band-wash);
+  font-weight: 700;
+}
+.table tr[data-today] {
+  box-shadow: inset 0 2px var(--ink), inset 0 -2px var(--ink);
+}

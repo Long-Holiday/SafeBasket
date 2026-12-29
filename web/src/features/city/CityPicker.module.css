@@ -1,0 +1,119 @@
+.dialog {
+  width: min(42rem, 100vw);
+  max-width: none;
+  height: min(44rem, 100vh);
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--round-lg);
+  background: var(--surface);
+  color: var(--ink);
+  overflow: hidden;
+}
+.dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.dialog::backdrop {
+  background: rgba(8, 20, 14, 0.6);
+}
+.search {
+  display: flex;
+  gap: 0.6rem;
+  padding: 1rem;
+  border-bottom: 1px solid var(--line);
+}
+.search input {
+  flex: 1;
+  min-width: 0;
+  min-height: 3.2rem;
+  padding: 0 1rem;
+  border: 2px solid var(--ink);
+  border-radius: var(--round);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  font-size: 1.15rem;
+}
+.search input::placeholder {
+  color: var(--ink-soft);
+  opacity: 1;
+}
+.search button {
+  padding: 0 1rem;
+  border: 0;
+  background: none;
+  font-weight: 700;
+}
+.results {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 1rem;
+}
+.results h3 {
+  margin: 0 0 0.6rem;
+  font-size: 1rem;
+}
+.results section {
+  margin-bottom: 1.4rem;
+}
+.results details {
+  border-top: 1px solid var(--line);
+}
+.results summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 3.2rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.results summary::-webkit-details-marker {
+  display: none;
+}
+.results summary::after {
+  content: "";
+  width: 0.55rem;
+  height: 0.55rem;
+  margin-right: 0.4rem;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.results details[open] summary::after {
+  transform: rotate(225deg);
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0 0 1rem;
+  list-style: none;
+}
+.chips button {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.6rem 1rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--round);
+  background: var(--surface);
+}
+.chips button:hover {
+  background: var(--ground);
+  border-color: var(--ink);
+}
+.chips small {
+  color: var(--ink-soft);
+  font-size: var(--small);
+}
+@media (max-width: 720px) {
+  .dialog {
+    height: 100vh;
+    height: 100dvh;
+    border-radius: 0;
+  }
+}

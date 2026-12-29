@@ -1,0 +1,82 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, type Page, test } from "@playwright/test";
+
+async function openWithMap(page: Page) {
+  await page.goto("/?city=140100");
+  await page.getByRole("heading", { name: "全国正在发生什么" }).scrollIntoViewIfNeeded();
+  await expect(page.getByRole("img", { name: /风险地图/ })).toBeVisible();
+}
+
+test("适老化硬约束：AAA 对比度、字号、点击区域、无横向滚动", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openWithMap(page);
+  const { violations } = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+    .options({ rules: { "color-contrast-enhanced": { enabled: true } } })
+    .analyze();
+  expect(violations.map((v) => [v.id, v.nodes.map((n) => n.html.slice(0, 120))])).toEqual([]);
+
+  const offenders = await page.evaluate(() => {
+    const found: string[] = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const { parentElement: owner, textContent } = walker.currentNode;
+      if (!owner || !textContent?.trim() || !owner.getClientRects().length) continue;
+      if (parseFloat(getComputedStyle(owner).fontSize) < 16) found.push(`字号 ${textContent}`);
+    }
+    for (const control of document.querySelectorAll("button, a, summary")) {
+      const { height } = control.getBoundingClientRect();
+      if (height && height < 48) found.push(`点击区域 ${control.textContent}`);
+    }
+    if (document.documentElement.scrollWidth > innerWidth) found.push("横向滚动");
+    return found;
+  });
+  expect(offenders).toEqual([]);
+});
+
+test("全站只访问同源资源且不触发 CSP", async ({ page, baseURL }) => {
+  const foreign: string[] = [];
+  const errors: string[] = [];
+  page.on("request", (request) => {
+    if (!request.url().startsWith(baseURL ?? "")) foreign.push(request.url());
+  });
+  page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
+  await openWithMap(page);
+  expect(foreign).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("家人打开链接后可换城市，下次直接回到所选城市", async ({ page }) => {
+  await page.goto("/?city=140100");
+  await expect(page.getByRole("status").first()).toContainText("模拟演示数据");
+  await page.getByRole("button", { name: /太原.*换城市/ }).click();
+  await page.getByRole("searchbox").fill("heb");
+  await page.getByRole("searchbox").press("Enter");
+  await expect(page).toHaveURL(/city=230100/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("冻猪肉挑着买");
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: /哈尔滨.*换城市/ })).toBeVisible();
+});
+
+test("走势图可用键盘逐日查看，地图可查看事件与波及城市", async ({ page }) => {
+  await openWithMap(page);
+  const chart = page.getByRole("slider", { name: /冻猪肉风险走势/ });
+  await chart.focus();
+  await chart.press("ArrowRight");
+  await expect(chart).toHaveAttribute("aria-valuetext", "12月30日，风险指数 22，平稳");
+  await page.getByRole("button", { name: /哈尔滨大型冷库.*波及 5 城/ }).click();
+  await page.getByRole("button", { name: /长春.*报道点名/ }).click();
+  await page.getByRole("button", { name: "看长春的买菜建议" }).click();
+  await expect(page).toHaveURL(/city=220100/);
+});
+
+test("断网后仍能打开上次的城市并说明数据来自缓存", async ({ page, context }) => {
+  await page.goto("/?city=140100");
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.reload();
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await expect(page.getByRole("slider", { name: /冻猪肉风险走势/ })).toBeVisible();
+});

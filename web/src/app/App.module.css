@@ -1,0 +1,88 @@
+.header {
+  background: var(--surface);
+}
+.header > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  max-width: var(--page);
+  margin: 0 auto;
+  padding: 0.4rem var(--gutter);
+}
+.header button {
+  padding: 0 0.8rem;
+  border: 0;
+  background: none;
+  font-weight: 600;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 800;
+}
+.notices p {
+  margin: 0;
+  padding: 0.6rem var(--gutter);
+  background: var(--ink);
+  color: var(--surface);
+  font-weight: 600;
+  text-align: center;
+}
+.report {
+  transition: opacity 0.2s;
+}
+.report[data-stale] {
+  opacity: 0.45;
+}
+.city,
+.action {
+  padding: 0 1.2rem;
+  border: 2px solid currentColor;
+  border-radius: var(--round);
+  background: none;
+  color: inherit;
+  font-weight: 700;
+}
+.city {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 0.8rem;
+  background: var(--on-field);
+  border-color: var(--on-field);
+  color: var(--field);
+  font-size: 1.3rem;
+}
+.city span {
+  font-size: 1rem;
+  font-weight: 600;
+}
+.shared {
+  align-self: center;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.empty {
+  --field: var(--surface);
+  --on-field: var(--ink);
+  min-height: 30rem;
+  max-width: var(--page);
+  margin: 0 auto;
+  padding: 1.6rem var(--gutter);
+}
+.nation {
+  min-height: 48rem;
+  border-top: 1px solid var(--line-strong);
+}
+.nation > div {
+  max-width: var(--page);
+  margin: 0 auto;
+  padding: 2.8rem var(--gutter) 3.4rem;
+}
+.nation h2 {
+  margin: 0 0 1.2rem;
+  font-size: 1.7rem;
+}
