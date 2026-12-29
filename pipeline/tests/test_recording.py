@@ -75,7 +75,7 @@ def test_record_replays_raw_retries_without_network_or_budget(tmp_path, now, mon
 
     monkeypatch.setattr(httpx, "Client", block)
     monkeypatch.setattr("openai.OpenAI", block)
-    monkeypatch.setattr(cli, "GoogleDecoder", block)
+    monkeypatch.setattr("googlenewsdecoder.GoogleDecoder", block)
     monkeypatch.setenv("MAX_LLM_CALLS_PER_RUN", "0")
     replay = cli.parser().parse_args(["run", "--replay", str(directory)])
     assert cli.run(replay, now + timedelta(days=90)) == live

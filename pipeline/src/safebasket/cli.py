@@ -8,10 +8,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import httpx
 import networkx as nx
 import yaml
-from googlenewsdecoder import GoogleDecoder
 from pydantic import BaseModel, TypeAdapter
 
 from .contracts.calibration import CalibrationArtifact, InspectionRecord, LogisticsFlowRecord
@@ -32,7 +30,6 @@ from .extract.deepseek_client import DeepSeek, InvalidExtraction, Unavailable
 from .extract.evidence import confirmed_no_distribution
 from .extract.prefilter import Rules, cluster, reviewable, usable
 from .ingest.news import Reader, collect
-from .model.calibration import fit_calibration, rolling_origin_evaluate
 from .model.risk_fusion import Forecast
 from .publish.emitter import emit
 from .recording import Recorder, Replay
@@ -116,6 +113,8 @@ def gather(
                     raise ValueError("Recording requires DEEPSEEK_API_KEY")
                 logger.warning("DEEPSEEK_API_KEY not configured, recomputing only")
                 return [], "degraded_llm"
+            import httpx
+            from googlenewsdecoder import GoogleDecoder
             from openai import OpenAI
 
             last = state.meta.last_success
@@ -325,6 +324,8 @@ def _load_records[T: BaseModel](path: Path, model: type[T]) -> list[T]:
 
 
 def calibrate_cmd(args: argparse.Namespace) -> str:
+    from .model.calibration import fit_calibration, rolling_origin_evaluate
+
     cities, edges, params = reference(args.ref_dir.resolve())
     events = _load_records(args.events, ActiveEvent)
     inspections = _load_records(args.inspections, InspectionRecord)
@@ -348,6 +349,8 @@ def calibrate_cmd(args: argparse.Namespace) -> str:
 
 
 def backtest_cmd(args: argparse.Namespace) -> str:
+    from .model.calibration import rolling_origin_evaluate
+
     cities, edges, params = reference(args.ref_dir.resolve())
     events = _load_records(args.events, ActiveEvent)
     inspections = _load_records(args.inspections, InspectionRecord)
