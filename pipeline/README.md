@@ -17,6 +17,28 @@ uv run --env-file .env safebasket run
 - 默认 `--ref-dir ../data_ref --state-dir ../.state --out-dir ../web/public/data`。在线运行可覆盖 `--lookback-hours 24` 或 `48`，自动模式距上次完整成功超过 12 小时补采 48 小时。单机请串行运行，同一目录只允许一个写入者。
 - `DEEPSEEK_MODEL` 默认 `deepseek-flash`，结构化抽取关闭思考模式，避免推理占用 700 token 输出预算。每次 HTTP 尝试都消耗 `MAX_LLM_CALLS_PER_RUN`（默认及上限 40），相邻请求至少间隔 4.01 秒。`MAX_DAILY_COST_CNY` 默认 2，按北京时间归零。按每百万输入/输出 token 2/8 元估算，先按字节预留，返回用量后结算。重试失败仍扣预留额。**这是应用估算，不是服务商账单硬上限**；更换模型、调整价格、进程崩溃或丢失状态会影响估算。
 
+## 真实样本录制与离线评估
+
+```sh
+uv run --env-file .env safebasket run --record ../.recordings/new-batch --lookback-hours 48
+uv run safebasket run --replay ../.recordings/new-batch
+uv run safebasket run --replay ../.recordings/new-batch --dry-run
+```
+
+首次录制使用新目录。默认从空状态开始，在线输出存入 `online/`。录制目录已加入 Git 忽略清单。成功解析的 RSS 原文在 `rss/`，`inputs.json` 保存批次时间与起始状态，`enriched.jsonl` 保存主稿及实际抽取的正文或摘要，`llm.jsonl` 按请求顺序保存消息、原始 JSON 响应及用量，包括拒绝和纠错。只记录 HTTP 消息体。`reports.json` 是归并前的抽取基线。
+
+回放按录制时间重新解析 RSS、聚类、校验已有模型回答，使用当前参考表、人工修正和模型参数，输出到 `replay/`。回放始终离线，缺少模型响应会中断送审并返回 `degraded_llm`，正文、标题、来源或发布日期不一致会报错。改提示词或换模型需要新样本才能评估模型自身变化。回放日志中的 token 是复用的历史用量。
+
+按新闻原文制作 `review.json` 数组后，可执行下列评估。每项填写送审稿的 `source`（规范化 URL）、`origin_adcode`、`incident_date`、`primary_food` 及 `destinations`（已证实的目的地代码数组）。拒绝样本的城市、日期和品类填 `null`，目的地填 `[]`。缺少原始回答的样本标记 `submitted: false`。目录可包含多个按日期录制的子批次，标签按 URL 唯一。
+
+```sh
+uv run python scripts/evaluate_recordings.py ../.recordings/20261229 ../.recordings/verification ../.recordings/holdout ../.recordings/categories
+```
+
+评估按新闻逐篇比较收录精确率、召回率和错误来源。`exact_fields` 要求事件城市、日期、主食材和明确流向全部一致。食安事件是否收录与市场流通风险分开判断，原文明确整批受控且未流入市场时保留事件，跳过市场风险传播。
+
+日期归一化参考 Chang 与 Manning 的 SUTime（LREC 2012，ACL Anthology L12-1122），事件字段的原文核验参考 Li 等的文档级论元抽取研究（NAACL 2021，DOI 10.18653/v1/2021.naacl-main.69）。跨稿归并结合时间、地点和参与实体，参考 Bugert 等的跨语料事件共指研究（Computational Linguistics 2021，DOI 10.1162/coli_a_00407）。本项目用本地规则核验中文报道，按独立新闻窗口检查误报和漏报。
+
 ## 数据契约与运维
 
 `meta.json` 指向本批次，`summary.json` 包含 340 城概览，`cities/{adcode}.json` 包含 5 类食材从 D−14 到 D+14 的 29 个日点。读取时核对三个文件的 `data_version`（UTC 精确到秒），不同则重新获取。生成后先全量校验，再逐文件替换，最后更新 `meta.json`；整批原子上线应由静态托管层完成。

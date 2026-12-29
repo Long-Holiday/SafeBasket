@@ -9,7 +9,7 @@ from openai import OpenAI
 from safebasket.cli import ROOT, process
 from safebasket.contracts.event import Source
 from safebasket.extract.deepseek_client import DeepSeek, Unavailable, parse_result
-from safebasket.extract.evidence import event_dates
+from safebasket.extract.evidence import timeline
 from safebasket.extract.prefilter import Rules, cluster
 from safebasket.ingest.news import collect, download
 from safebasket.state.deduplicator import activate, aggregate
@@ -98,10 +98,13 @@ def test_article_dates_distinguish_coverage_from_enforcement(article):
         "新华社12月29日电（记者）近日一批蔬菜超标。12月28日，市监局发布情况通报。"
         "12月27日，市领导约谈涉事企业。12月22日召开会议，次日凌晨现场查获。"
     )
-    assert event_dates(article) == {date(2026, 12, 23)}
+    assert timeline(article.evidence, article.source.published_at).events == {date(2026, 12, 23)}
     article.source.published_at = date(2027, 1, 2)
     article.body = "十二月三十一日查获猪肉，次日查封。昨天另有一批下架。"
-    assert event_dates(article) == {date(2026, 12, 31), date(2027, 1, 1)}
+    assert timeline(article.evidence, article.source.published_at).events == {
+        date(2026, 12, 31),
+        date(2027, 1, 1),
+    }
 
 
 def test_grounding_county_destinations_control_and_weight(article, alert, refs, now):
@@ -130,6 +133,22 @@ def test_grounding_county_destinations_control_and_weight(article, alert, refs, 
     alert.is_seized_or_recalled = False
     alert.exposure_or_seizure_date = None
     assert parse_result(alert.model_dump_json(), article, now.date(), refs[0]) is None
+
+
+def test_publication_date_repair_requires_one_local_action_for_the_food(article, alert, refs, now):
+    alert.incident_date = now.date()
+    alert.is_seized_or_recalled = False
+    alert.exposure_or_seizure_date = None
+    article.body = "12月29日，哈尔滨市发布情况通报。12月25日哈尔滨市执法人员查获冷链冻猪排。"
+
+    def parse():
+        return parse_result(alert.model_dump_json(), article, now.date(), refs[0])
+
+    assert parse().incident_date == date(2026, 12, 25)
+    article.body = article.body.replace("冷链冻猪排", "水产品")
+    assert parse() is None
+    article.body += "12月27日哈尔滨市另查获冷链冻猪排。"
+    assert parse() is None
 
 
 def test_cluster_and_aggregate_keep_distinct_batches_and_products(article, report, now):

@@ -69,12 +69,15 @@ def test_ttl_retains_only_significant_tail(report, refs):
 
 def test_no_market_exposure_requires_explicit_same_batch_evidence(report, article, refs, now):
     report.explicit_destinations = []
+    report.food_categories = ["frozen_pork"]
     report.specific_foods = ["冻猪排"]
     article.body = "涉事批次冻猪排全部封存，已作无害化处理，未流入市场。"
     report.confirmed_no_distribution = confirmed_no_distribution(article, report)
     event = activate(report)
     forecast = Forecast(*refs, now.date())
     assert event.confirmed_no_distribution and not list(forecast.impacts(event))
+    mixed = report.model_copy(update={"food_categories": ["frozen_pork", "fresh_pork"]})
+    assert not confirmed_no_distribution(article, mixed)
     for body in (
         "涉事冻猪排部分已售，剩余全部封存，未流入市场。",
         "涉事冻猪排全部封存，防止流入市场。",

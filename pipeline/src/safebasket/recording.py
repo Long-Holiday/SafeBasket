@@ -86,7 +86,12 @@ class Replay:
         for attempt in attempts:
             message = attempt["request"]["messages"][-1]["content"]
             sent = json.loads(message.partition("\n")[0])
-            if sent["title"] != article.title or sent["text"] != (article.body or article.snippet):
+            if (
+                sent["title"] != article.title
+                or sent["text"] != (article.body or article.snippet)
+                or sent["published_cst"] != str(article.source.published_at)
+                or sent["media"] != article.source.media
+            ):
                 raise ValueError(f"Recording input mismatch for {article.source.key}")
             answer = attempt["response"]
             self.calls += 1

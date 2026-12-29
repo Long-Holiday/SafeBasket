@@ -160,6 +160,8 @@ def gather(
         )
         locations = tuple(name for city in cities.values() for name in (city.short, *city.counties))
         reports, status = process(groups, state, extractor, enrich, now, locations)
+        if record_dir:
+            (record_dir / "reports.json").write_bytes(TypeAdapter(list[Report]).dump_json(reports))
         if status == "healthy" and (failures or reader.failures >= 5):
             status = "degraded_ingest"
         if isinstance(extractor, DeepSeek):

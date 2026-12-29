@@ -1,4 +1,5 @@
 import re
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from math import isclose
 
@@ -15,6 +16,7 @@ _DAY = re.compile(
 _RELATIVE = {"前": -2, "昨": -1, "今": 0}
 _PUBLICATION = re.compile(
     r"\s*(?:电(?:[（(，\s]|$)|讯|消息|报道|公布|发布|[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?\s*(?:来源|$)"
+    r"|(?:上午|下午|晚间|夜间|早间)?[，,]?\s*一[纸份][“《]?(?:情况)?通报"
     r"|[，,]?\s*[^，,。；\n]{0,35}?(?:发布(?:了)?(?:情况通报|通[报告]|《)|报道|记者获悉))"
 )
 _FOLLOWUP = re.compile(r"约谈|挂牌督办|新闻发布会|审查起诉|开庭|判决|宣判|召开.{0,10}会议")
@@ -57,9 +59,15 @@ def _calendar_day(match: re.Match[str], published: date) -> date:
     return date(year, month, day)
 
 
-def event_dates(article: Article, *, control_only: bool = False) -> set[date]:
-    text, published = article.evidence, article.source.published_at
-    dates: set[date] = set()
+@dataclass
+class Timeline:
+    events: set[date] = field(default_factory=set)
+    publications: set[date] = field(default_factory=set)
+    controls: set[date] = field(default_factory=set)
+
+
+def timeline(text: str, published: date) -> Timeline:
+    result = Timeline()
     anchor = None
     matches = list(_DAY.finditer(text))
     for index, match in enumerate(matches):
@@ -82,13 +90,36 @@ def event_dates(article: Article, *, control_only: bool = False) -> set[date]:
         period = text[match.end() : end]
         context = re.split(r"[。！？；\n]", period, maxsplit=1)[0]
         if _PUBLICATION.match(context):
+            result.publications.add(anchor)
             continue
         if _FOLLOWUP.search(context) and not has_control_action(context):
             continue
-        if control_only and not has_control_action(period):
+        result.events.add(anchor)
+        if has_control_action(period):
+            result.controls.add(anchor)
+    return result
+
+
+def enforcement_date(article: Article, incident: Incident, dates: Timeline) -> date | None:
+    if incident.incident_date not in dates.publications or len(dates.events) != 1:
+        return None
+    day = next(iter(dates.events))
+    if day >= incident.incident_date or (article.source.published_at - day).days > 14:
+        return None
+    for sentence in re.split(r"[。！？；\n]", article.evidence):
+        if re.search(r"计划|拟于|将于|预计", sentence):
             continue
-        dates.add(anchor)
-    return dates
+        if not city_mentioned(incident.origin_location.city.removesuffix("市"), sentence):
+            continue
+        if not any(food in sentence for food in incident.specific_foods):
+            continue
+        if not has_control_action(sentence) and not re.search(
+            r"(?:启动|开展|实施).{0,15}(?:联合执法|专项整治行动)", sentence
+        ):
+            continue
+        if timeline(sentence, article.source.published_at).events == dates.events:
+            return day
+    return None
 
 
 def city_mentioned(name: str, text: str) -> bool:
@@ -127,7 +158,12 @@ def has_control_action(text: str) -> bool:
 
 
 def confirmed_no_distribution(article: Article, incident: Incident) -> bool:
-    if not incident.is_seized_or_recalled or incident.explicit_destinations:
+    if (
+        not incident.is_seized_or_recalled
+        or incident.explicit_destinations
+        or len(incident.food_categories) != 1
+        or not incident.specific_foods
+    ):
         return False
     for sentence in re.split(r"[。！？；\n]", article.evidence):
         if not re.search(
@@ -136,8 +172,8 @@ def confirmed_no_distribution(article: Article, incident: Incident) -> bool:
             continue
         if not re.search(r"(?:未|没有)(?:曾)?(?:流入|进入|流向)市场", sentence):
             continue
-        if re.search(r"部分|剩余|尚未确认|无法确认|能否|是否|网传|谣言", sentence):
+        if re.search(r"部分|剩余|尚未确认|无法确认|能否|是否|网传|谣言|可能|如果|尚待", sentence):
             continue
-        if any(food in sentence for food in incident.specific_foods):
+        if all(food in sentence for food in incident.specific_foods):
             return True
     return False

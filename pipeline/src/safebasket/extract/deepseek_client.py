@@ -16,8 +16,9 @@ from safebasket.contracts.reference import City, Location
 from .evidence import (
     city_mentioned,
     confirmed_destination,
-    event_dates,
+    enforcement_date,
     supported_volume,
+    timeline,
 )
 
 if TYPE_CHECKING:
@@ -87,21 +88,22 @@ def parse_result(
         result.exposure_or_seizure_date and result.exposure_or_seizure_date > min(today, published)
     ):
         return None
-    age = (published - result.incident_date).days
-    dates = event_dates(article)
+    dates = timeline(article.evidence, published)
     frozen_update = (
         result.frozen_distribution_newly_confirmed
         and "frozen_pork" in result.food_categories
         and bool(result.explicit_destinations)
         and result.exposure_or_seizure_date is not None
         and (published - result.exposure_or_seizure_date).days <= 14
-        and result.exposure_or_seizure_date in dates
+        and result.exposure_or_seizure_date in dates.events
     )
-    if result.incident_date not in dates and not frozen_update:
-        return None
-    action_dates = (
-        event_dates(article, control_only=True) if result.is_seized_or_recalled else dates
-    )
+    if result.incident_date not in dates.events and not frozen_update:
+        corrected = enforcement_date(article, result, dates)
+        if not corrected:
+            return None
+        result.incident_date = corrected
+    age = (published - result.incident_date).days
+    action_dates = dates.controls if result.is_seized_or_recalled else dates.events
     if result.exposure_or_seizure_date and result.exposure_or_seizure_date not in action_dates:
         result.exposure_or_seizure_date = None
         result.is_seized_or_recalled = False

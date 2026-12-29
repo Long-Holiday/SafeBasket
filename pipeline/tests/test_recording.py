@@ -61,6 +61,10 @@ def test_record_replays_raw_retries_without_network_or_budget(tmp_path, now, mon
     first, second = map(json.loads, raw.splitlines())
     assert first["response"]["choices"][0]["message"]["content"] == "{}"
     assert second["request"]["messages"][0]["content"] == SYSTEM
+    assert (
+        json.loads((directory / "reports.json").read_text())[0]["title_concise"]
+        == alert.title_concise
+    )
     assert "example-secret" not in raw and len(calls) == 2
     with pytest.raises(FileExistsError):
         cli.run(args, now)
@@ -86,6 +90,9 @@ def test_record_replays_raw_retries_without_network_or_budget(tmp_path, now, mon
             directory / "replay" / name
         ).read_bytes()
     assert log.read_text() == raw
+    log.write_text(raw.replace("新华社", "另一媒体"))
+    with pytest.raises(ValueError, match="input mismatch"):
+        cli.run(replay, now)
     log.write_text("")
     failed = cli.run(replay, now)
     assert failed.pipeline_status == "degraded_llm" and failed.active_event_count == 0

@@ -8,7 +8,7 @@ from rapidfuzz.fuzz import token_set_ratio
 from safebasket.contracts.event import Article, batch_number
 from safebasket.contracts.reference import Contract
 
-from .evidence import event_dates
+from .evidence import timeline
 
 
 class Rules(Contract):
@@ -25,7 +25,7 @@ def usable(article: Article) -> bool:
 
 def reviewable(article: Article, city_names: tuple[str, ...]) -> bool:
     evidence = article.evidence
-    return bool(event_dates(article)) and (
+    return bool(timeline(evidence, article.source.published_at).events) and (
         not city_names or any(name in evidence for name in city_names)
     )
 
