@@ -8,14 +8,14 @@ uv sync --locked
 uv run safebasket run --simulation
 uv run safebasket run --dry-run
 uv run safebasket run --skip-llm
-# 配置环境变量 DEEPSEEK_API_KEY 后启用在线抓取与计费调用
-uv run safebasket run
+# 在 pipeline/.env 中填写 DEEPSEEK_API_KEY 后启用在线抓取与计费调用
+uv run --env-file .env safebasket run
 ```
 
 - `--simulation` 固定在北京时间 2026-12-29 14:00，仅加载 `src/safebasket/harbin.json` 中的虚构案例，默认写到 `../dist/demo/`，不读取或写入正式状态。不要把演示产物当作真实事件发布。
 - `--dry-run` 不联网、不更新目标目录，在临时目录执行计算和全量输出校验。`--skip-llm` 不采集，但应用人工纠偏、按北京时间重算并保存状态。未配置密钥也走离线降级。
 - 默认 `--ref-dir ../data_ref --state-dir ../.state --out-dir ../web/public/data`。在线运行可覆盖 `--lookback-hours 24` 或 `48`，自动模式距上次完整成功超过 12 小时补采 48 小时。单机请串行运行，同一目录只允许一个写入者。
-- `DEEPSEEK_MODEL` 默认 `deepseek-chat`。每次 HTTP 尝试都消耗 `MAX_LLM_CALLS_PER_RUN`（默认及上限 40），相邻请求至少间隔 4.01 秒。`MAX_DAILY_COST_CNY` 默认 2，按北京时间归零。按每百万输入/输出 token 2/8 元估算，先按字节预留，返回用量后结算。重试失败仍扣预留额。**这是应用估算，不是服务商账单硬上限**；更换模型、调整价格、进程崩溃或丢失状态会影响估算。
+- `DEEPSEEK_MODEL` 默认 `deepseek-flash`，结构化抽取关闭思考模式，避免推理占用 700 token 输出预算。每次 HTTP 尝试都消耗 `MAX_LLM_CALLS_PER_RUN`（默认及上限 40），相邻请求至少间隔 4.01 秒。`MAX_DAILY_COST_CNY` 默认 2，按北京时间归零。按每百万输入/输出 token 2/8 元估算，先按字节预留，返回用量后结算。重试失败仍扣预留额。**这是应用估算，不是服务商账单硬上限**；更换模型、调整价格、进程崩溃或丢失状态会影响估算。
 
 ## 数据契约与运维
 

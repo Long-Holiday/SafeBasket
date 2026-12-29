@@ -137,6 +137,7 @@ class DeepSeek:
                 answer = self.client.chat.completions.create(
                     model=self.model,
                     temperature=0,
+                    extra_body={"thinking": {"type": "disabled"}},
                     max_tokens=700,
                     response_format={"type": "json_object"},
                     messages=[

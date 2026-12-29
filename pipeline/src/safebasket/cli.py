@@ -100,7 +100,7 @@ def gather(
             extractor = DeepSeek(
                 api,
                 cities,
-                os.getenv("DEEPSEEK_MODEL") or "deepseek-chat",
+                os.getenv("DEEPSEEK_MODEL") or "deepseek-flash",
                 int(os.getenv("MAX_LLM_CALLS_PER_RUN", "40")),
                 float(os.getenv("MAX_DAILY_COST_CNY", "2.0")),
                 state.meta.tokens,

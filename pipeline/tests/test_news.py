@@ -127,11 +127,14 @@ def test_retry_budget_and_queue(monkeypatch, refs, now, alert, article):
     with OpenAI(
         api_key="offline", http_client=httpx.Client(transport=httpx.MockTransport(handler))
     ) as api:
-        extractor = DeepSeek(api, refs[0], "test", 2, 2, 0, 0)
+        extractor = DeepSeek(api, refs[0], "deepseek-flash", 2, 2, 0, 0)
         reports, status = process([[article], [other]], state, extractor, lambda a: a, now)
         assert status == "degraded_llm" and len(reports) == 1 and state.pending == [other]
         assert article.source.key in state.seen and other.source.key not in state.seen
         assert calls[0]["messages"][0] == calls[1]["messages"][0] and extractor.tokens == 240
+        assert all(
+            c["model"] == "deepseek-flash" and c["thinking"] == {"type": "disabled"} for c in calls
+        )
         with pytest.raises(Unavailable):
             DeepSeek(api, refs[0], "test", 40, 0.001, 0, 0).extract(other, now.date())
         assert len(calls) == 2
