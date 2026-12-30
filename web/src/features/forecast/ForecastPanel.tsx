@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { type CityRisk, type Food, type Series, TODAY } from "@/shared/contract/risk";
-import { bandOf, FOOD_NAMES } from "@/shared/contract/wording";
+import { type CityRisk, type Series, TODAY } from "@/shared/contract/risk";
+import { bandOf } from "@/shared/contract/wording";
 import { monthDay, weekday } from "@/shared/lib/date";
 import { BandBadge } from "@/shared/ui/BandBadge";
 import { Causes } from "./Causes";
@@ -15,18 +15,23 @@ const TRENDS: Record<Series["trend_7d"], string> = {
 };
 const percent = (value: number) => `${(value * 100).toFixed(1)}%`;
 
-export function ForecastPanel({ risk, food }: { risk: CityRisk; food: Food }) {
+interface Props {
+  risk: CityRisk;
+  food: string;
+  series: Series;
+}
+
+export function ForecastPanel({ risk, food, series }: Props) {
   const [day, setDay] = useState(TODAY);
-  const series = risk.series[food];
   const score = series.scores[day] ?? 0;
   const date = risk.dates[day] ?? risk.anchor_date;
   const { calibrated_fail_prob: probability, baseline_fail_prob: usual, fail_prob_ci90: range } = series;
 
   return (
     <div className={styles.panel}>
-      <section className={styles.trend} aria-label={`${FOOD_NAMES[food]}风险走势`}>
+      <section className={styles.trend} aria-label={`${food}风险走势`}>
         <header className={styles.readout}>
-          <h2>{FOOD_NAMES[food]}</h2>
+          <h2>{food}</h2>
           <p>{TRENDS[series.trend_7d]}</p>
           <p className={styles.date}>
             {day === TODAY ? "今天" : monthDay(date)} {weekday(date)}
@@ -37,7 +42,7 @@ export function ForecastPanel({ risk, food }: { risk: CityRisk; food: Food }) {
           </p>
         </header>
         <TrendChart
-          name={FOOD_NAMES[food]}
+          name={food}
           dates={risk.dates}
           scores={series.scores}
           day={day}
@@ -51,7 +56,7 @@ export function ForecastPanel({ risk, food }: { risk: CityRisk; food: Food }) {
         )}
         <DailyTable dates={risk.dates} series={risk.series} />
       </section>
-      <Causes risk={risk} food={food} day={day} />
+      <Causes risk={risk} food={food} series={series} day={day} />
     </div>
   );
 }

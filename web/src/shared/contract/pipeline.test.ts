@@ -15,8 +15,8 @@ it("后端产物满足前端契约", () => {
   for (const file of readdirSync(new URL("cities/", data))) {
     const city = citySchema.parse(read(`cities/${file}`));
     for (const [food, series] of Object.entries(city.series)) {
-      const national = scores[food as keyof typeof scores][city.adcode];
-      expect(national ?? series.scores.map(() => 0)).toEqual(series.scores);
+      const national = scores[food]?.[city.adcode];
+      expect(national).toEqual(series.scores);
     }
     for (const id of Object.keys(city.events)) expect(events.map((e) => e.event_id)).toContain(id);
   }

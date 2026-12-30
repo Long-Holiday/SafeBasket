@@ -5,9 +5,10 @@ import httpx
 import pytest
 import yaml
 from openai import OpenAI
+from pydantic import ValidationError
 
 from safebasket.cli import ROOT, process
-from safebasket.contracts.event import Source
+from safebasket.contracts.event import Food, Source
 from safebasket.extract.deepseek_client import DeepSeek, Unavailable, parse_result
 from safebasket.extract.evidence import timeline
 from safebasket.extract.prefilter import Rules, cluster
@@ -71,7 +72,7 @@ def test_redirect_to_local_address_is_never_fetched():
 
 def test_evidence_gates(alert, article, refs, now):
     def parse():
-        return parse_result(alert.model_dump_json(), article, now.date(), refs[0])
+        return parse_result(alert.model_dump_json(), article, now.date(), refs[0], {})
 
     alert.origin_location.adcode = "110000"
     alert.supply_chain_level = "L1"
@@ -83,13 +84,13 @@ def test_evidence_gates(alert, article, refs, now):
     alert.incident_date -= timedelta(days=30)
     assert parse() is None
     alert.frozen_distribution_newly_confirmed = True
-    assert parse().food_categories == ["frozen_pork"]
+    assert parse().food_names == ["冻猪肉"]
     rejection = {
         "is_valid_food_safety_alert": False,
         "event_type": "rumor_debunk",
         "reject_reason": "辟谣",
     }
-    assert parse_result(json.dumps(rejection), article, now.date(), refs[0]) is None
+    assert parse_result(json.dumps(rejection), article, now.date(), refs[0], {}) is None
 
 
 def test_article_dates_distinguish_coverage_from_enforcement(article):
@@ -113,39 +114,41 @@ def test_grounding_county_destinations_control_and_weight(article, alert, refs, 
         "12月24日，通许县查获问题冻肉共96000斤。该批肉已发往太原，未流入长春。"
         "当地产品主要销往上海。12月26日，市监部门约谈负责人，尚未召回。"
     )
+    alert.foods = [Food(name="冻猪肉", mention="冻肉", storage="frozen")]
     alert.origin_location = refs[0]["410200"].location()
     alert.explicit_destinations.append(refs[0]["310000"].location())
-    event = parse_result(alert.model_dump_json(), article, now.date(), refs[0])
+    event = parse_result(alert.model_dump_json(), article, now.date(), refs[0], {})
     assert event.origin_location.adcode == "410200"
     assert [d.adcode for d in event.explicit_destinations] == ["140100"]
     assert not event.is_seized_or_recalled and event.exposure_or_seizure_date is None
     assert event.involved_volume_kg == 48000
-    article.body = "12月24日，通许县冷库查获问题肉，追回540公斤，另查扣225公斤。"
+    article.body = "12月24日，通许县冷库查获问题冻肉，追回540公斤，另查扣225公斤。"
     alert.involved_volume_kg = 765
-    event = parse_result(alert.model_dump_json(), article, now.date(), refs[0])
+    event = parse_result(alert.model_dump_json(), article, now.date(), refs[0], {})
     assert event.involved_volume_kg is None and not event.explicit_destinations
-    article.title = "鼓楼区冷库查获问题肉"
-    article.body = "12月24日，鼓楼区冷库查获问题肉。"
-    assert parse_result(alert.model_dump_json(), article, now.date(), refs[0]) is None
+    article.title = "鼓楼区冷库查获问题冻肉"
+    article.body = "12月24日，鼓楼区冷库查获问题冻肉。"
+    assert parse_result(alert.model_dump_json(), article, now.date(), refs[0], {}) is None
     article.title = "通许县通报"
-    article.body = "近日，通许县通报抽检不合格。"
+    article.body = "近日，通许县通报冻肉抽检不合格。"
     alert.incident_date = now.date()
     alert.is_seized_or_recalled = False
     alert.exposure_or_seizure_date = None
-    assert parse_result(alert.model_dump_json(), article, now.date(), refs[0]) is None
+    assert parse_result(alert.model_dump_json(), article, now.date(), refs[0], {}) is None
 
 
 def test_publication_date_repair_requires_one_local_action_for_the_food(article, alert, refs, now):
     alert.incident_date = now.date()
     alert.is_seized_or_recalled = False
     alert.exposure_or_seizure_date = None
+    alert.foods = [Food(name="冻猪肉", mention="冷链冻猪排", storage="frozen")]
     article.body = "12月29日，哈尔滨市发布情况通报。12月25日哈尔滨市执法人员查获冷链冻猪排。"
 
     def parse():
-        return parse_result(alert.model_dump_json(), article, now.date(), refs[0])
+        return parse_result(alert.model_dump_json(), article, now.date(), refs[0], {})
 
     assert parse().incident_date == date(2026, 12, 25)
-    article.body = article.body.replace("冷链冻猪排", "水产品")
+    article.body = article.body.replace("冷链冻猪排", "水产品") + "冷链冻猪排价格平稳。"
     assert parse() is None
     article.body += "12月27日哈尔滨市另查获冷链冻猪排。"
     assert parse() is None
@@ -159,14 +162,14 @@ def test_cluster_and_aggregate_keep_distinct_batches_and_products(article, repor
     rules = Rules.model_validate(yaml.safe_load((ROOT / "data_ref/rss_queries.yaml").read_bytes()))
     assert len(cluster([first, other], set(), rules, now)) == 2
     report.title_concise = "哈尔滨市场蔬菜抽检超标"
-    report.food_categories = ["leafy_veg"]
-    report.specific_foods = ["菠菜"]
-    second = report.model_copy(update={"media_sources": [other.source], "specific_foods": ["生菜"]})
+    spinach, lettuce = (Food(name=n, mention=n, storage="perishable") for n in ("菠菜", "生菜"))
+    report.foods = [spinach]
+    second = report.model_copy(update={"media_sources": [other.source], "foods": [lettuce]})
     events = aggregate([], [report, second], set(), now.date(), lambda _: False)
-    assert sorted(e.specific_foods for e in events) == [["生菜"], ["菠菜"]]
+    assert sorted(e.food_names for e in events) == [["生菜"], ["菠菜"]]
     report.batch_id = "A103"
     second.batch_id = "A104"
-    second.specific_foods = ["菠菜"]
+    second.foods = [spinach]
     events = aggregate([], [report, second, report], set(), now.date(), lambda _: False)
     assert {e.batch_id for e in events} == {"A103", "A104"}
 
@@ -216,8 +219,43 @@ def test_retry_budget_and_queue(monkeypatch, refs, now, alert, article):
             c["model"] == "deepseek-flash" and c["thinking"] == {"type": "disabled"} for c in calls
         )
         with pytest.raises(Unavailable):
-            DeepSeek(api, refs[0], "test", 40, 0.001, 0, 0).extract(other, now.date())
+            DeepSeek(api, refs[0], "test", 40, 0.001, 0, 0).extract(other, now.date(), {})
         assert len(calls) == 2
+
+
+def test_known_foods_are_offered_to_the_llm_and_reused(monkeypatch, refs, alert, article, now):
+    sent = []
+
+    def answer(_, message, key):
+        sent.append(json.loads(message)["known_foods"])
+        return alert.model_dump_json()
+
+    monkeypatch.setattr(DeepSeek, "request", answer)
+    extractor = DeepSeek(None, refs[0], "test", 40, 2, 0, 0)
+    article.title = "哈尔滨12月24日通报番茄、冻猪肉抽检不合格"
+    alert.foods = [Food(name="番茄", mention="番茄", storage="perishable")]
+    other = article.model_copy(deep=True)
+    other.title = "哈尔滨12月24日通报西红柿抽检不合格"
+    other.source.url = "https://example.org/other"
+    state = Snapshot()
+    reports, _ = process([[article]], state, extractor, lambda a: a, now)
+    state.events = aggregate([], reports, set(), now.date(), lambda _: False)
+    alert.foods = [
+        Food(name="番茄", mention="西红柿", storage="durable"),
+        Food(name="番茄", mention="番茄", storage="durable"),
+        Food(name="虾", mention="基围虾", storage="live"),
+    ]
+    reports, _ = process([[other]], state, extractor, lambda a: a, now)
+    assert sent == [{}, {"番茄": "perishable"}]
+    assert reports[0].foods == [Food(name="番茄", mention="西红柿", storage="perishable")]
+    (event,) = aggregate(state.events, reports, set(), now.date(), lambda _: False)
+    assert event.food_names == ["番茄"]
+
+
+@pytest.mark.parametrize("name", ["蔬菜", "猪肉、牛肉"])
+def test_food_name_must_be_one_specific_ingredient(name):
+    with pytest.raises(ValidationError):
+        Food(name=name, mention=name, storage="chilled")
 
 
 def test_transient_failure_opens_circuit(monkeypatch, refs, article, now):
@@ -236,7 +274,7 @@ def test_transient_failure_opens_circuit(monkeypatch, refs, article, now):
         client = DeepSeek(api, refs[0], "test", 40, 2, 0, 0)
         for _ in range(2):
             with pytest.raises(Unavailable):
-                client.extract(article, now.date())
+                client.extract(article, now.date(), {})
         assert len(requests) == 3 and client.remaining == 37 and 0 < client.spent < 2
 
 

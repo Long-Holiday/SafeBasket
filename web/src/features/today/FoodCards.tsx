@@ -1,7 +1,6 @@
-import { type CityRisk, FOODS, type Food, TODAY } from "@/shared/contract/risk";
-import { bandOf, FOOD_NAMES } from "@/shared/contract/wording";
+import { type CityRisk, TODAY } from "@/shared/contract/risk";
+import { bandOf } from "@/shared/contract/wording";
 import { BandBadge } from "@/shared/ui/BandBadge";
-import { FoodIcon } from "@/shared/ui/FoodIcon";
 import styles from "./FoodCards.module.css";
 
 const PLOT = 40;
@@ -27,15 +26,22 @@ const DailyBars = ({ scores }: { scores: number[] }) => (
 
 interface Props {
   series: CityRisk["series"];
-  selected: Food;
-  onSelect: (food: Food) => void;
+  selected: string | undefined;
+  onSelect: (food: string) => void;
 }
 
-export const FoodCards = ({ series, selected, onSelect }: Props) => (
-  <ul className={styles.cards}>
-    {FOODS.map((food) => {
-      const { scores, today_score } = series[food];
-      return (
+export function FoodCards({ series, selected, onSelect }: Props) {
+  const foods = Object.entries(series);
+  if (!foods.length) {
+    return (
+      <p className={styles.quiet}>
+        这 29 天里，没有已收录的事件影响本地食材。没有报道不等于检测合格，买菜时照常看产地和检疫标识。
+      </p>
+    );
+  }
+  return (
+    <ul className={styles.cards}>
+      {foods.map(([food, { scores, today_score }]) => (
         <li key={food}>
           <button
             type="button"
@@ -43,16 +49,13 @@ export const FoodCards = ({ series, selected, onSelect }: Props) => (
             aria-pressed={food === selected}
             onClick={() => onSelect(food)}
           >
-            <span className={styles.name}>
-              <FoodIcon food={food} />
-              {FOOD_NAMES[food]}
-            </span>
+            <span className={styles.name}>{food}</span>
             <span className={styles.score}>{today_score}</span>
             <BandBadge band={bandOf(today_score)} />
             <DailyBars scores={scores} />
           </button>
         </li>
-      );
-    })}
-  </ul>
-);
+      ))}
+    </ul>
+  );
+}

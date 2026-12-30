@@ -1,12 +1,4 @@
-import type { Band, EventBrief, Food } from "./risk";
-
-export const FOOD_NAMES: Record<Food, string> = {
-  fresh_pork: "鲜猪肉",
-  frozen_pork: "冻猪肉",
-  leafy_veg: "叶菜",
-  storable_produce: "耐储果蔬",
-  aquatic: "水产",
-};
+import type { Band, EventBrief } from "./risk";
 
 export const BANDS: Record<Band, { floor: number; label: string; meaning: string }> = {
   low: { floor: 0, label: "平稳", meaning: "已收录报道里没有明显风险信号，照常挑选、照常清洗煮熟。" },

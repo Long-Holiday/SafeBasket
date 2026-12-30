@@ -1,3 +1,4 @@
+from collections import defaultdict
 from collections.abc import Iterable
 from datetime import timedelta
 from itertools import chain
@@ -21,7 +22,7 @@ from safebasket.contracts.output import (
     Trace,
     Version,
 )
-from safebasket.contracts.reference import FOODS, City, Food
+from safebasket.contracts.reference import City
 
 
 def band(score: int) -> Band:
@@ -29,48 +30,46 @@ def band(score: int) -> Band:
 
 
 def describe(
-    city: City, series: dict[Food, Series], meta: MetaPayload
+    city: City, series: dict[str, Series], meta: MetaPayload
 ) -> tuple[CitySummary, Advice]:
-    top = max(FOODS, key=lambda f: series[f].today_score)
-    score = series[top].today_score
-    peak = max(max(s.scores[TODAY : TODAY + 8]) for s in series.values())
+    top = next(iter(series), None)
+    score = series[top].today_score if top else 0
+    peak = max((max(s.scores[TODAY : TODAY + 8]) for s in series.values()), default=0)
     summary = CitySummary(
         name=city.short,
         province=city.province.removesuffix("省").removesuffix("市"),
         today_max_score=score,
         peak_7d_score=peak,
-        top_category=top,
+        top_food=top,
         level=band(score),
     )
     groups = {
-        level: [f for f in FOODS if band(series[f].today_score) == level]
+        level: [food for food, curve in series.items() if band(curve.today_score) == level]
         for level in ("high", "medium", "low")
     }
     if meta.pipeline_status != "healthy":
         headline = meta.degraded_notice or "数据不完整，请查看当地监管通报。"
     elif score >= 30:
-        headline = (
-            f"{city.short}今日{series[top].label}模型指数{score}，请核对监管通报，避开涉事批次。"
-        )
+        headline = f"{city.short}今日{top}模型指数{score}，请核对监管通报，避开涉事批次。"
     else:
         headline = "已收录报道未显示明显风险信号，不代表食品绝对安全。请留意当地监管通报。"
     advice = Advice(
         overall_level=summary.level,
         headline=headline,
-        avoid_categories=groups["high"],
-        caution_categories=groups["medium"],
-        safe_categories=groups["low"],
+        avoid_foods=groups["high"],
+        caution_foods=groups["medium"],
+        safe_foods=groups["low"],
     )
     return summary, advice
 
 
-def reach_of(code: str, series: dict[Food, Series], traces: dict[str, Trace]) -> dict[str, Reach]:
+def reach_of(code: str, series: dict[str, Series], traces: dict[str, Trace]) -> dict[str, Reach]:
     reach: dict[str, Reach] = {}
     for food, curve in series.items():
         for point in chain.from_iterable(curve.point_explanations.values()):
             known = reach.get(point.event_id)
             if known is None or point.contribution_score > known.peak_score:
-                route = traces[point.event_id].propagation_by_category[food]
+                route = traces[point.event_id].propagation_by_food[food]
                 reach[point.event_id] = Reach(
                     adcode=code,
                     peak_score=point.contribution_score,
@@ -91,13 +90,13 @@ def emit(
     meta: MetaPayload,
     expected: set[str],
     events: list[ActiveEvent],
-    results: Iterable[tuple[City, dict[Food, Series], dict[str, Trace]]],
+    results: Iterable[tuple[City, dict[str, Series], dict[str, Trace]]],
 ) -> None:
     (out / "cities").mkdir()
     version = dict(Version(anchor_date=meta.anchor_date, data_version=meta.data_version))
     dates = [meta.anchor_date + timedelta(days=i) for i in range(-TODAY, TODAY + 1)]
     summaries: dict[str, CitySummary] = {}
-    timeline: dict[Food, dict[str, list[int]]] = {food: {} for food in FOODS}
+    timeline: dict[str, dict[str, list[int]]] = defaultdict(dict)
     reached: dict[str, list[Reach]] = {event.event_id: [] for event in events}
     for city, series, traces in results:
         code = city.adcode
@@ -105,8 +104,7 @@ def emit(
             raise ValueError(f"Duplicate or unexpected city: {code}")
         summaries[code], advice = describe(city, series, meta)
         for food, curve in series.items():
-            if any(curve.scores):
-                timeline[food][code] = curve.scores
+            timeline[food][code] = curve.scores
         for event_id, item in reach_of(code, series, traces).items():
             reached[event_id].append(item)
         write(
@@ -128,13 +126,14 @@ def emit(
         EventDigest(
             **dict(EventBrief.of(event)),
             event_id=event.event_id,
-            food_categories=event.food_categories,
+            foods=event.food_names,
             is_contained=event.confirmed_no_distribution,
             reach=sorted(reached[event.event_id], key=lambda r: (-r.peak_score, r.adcode)),
         )
         for event in sorted(events, key=lambda e: (e.incident_date, e.event_id), reverse=True)
     ]
     write(out / "summary.json", SummaryPayload(**version, cities=summaries))
-    write(out / "timeline.json", TimelinePayload(**version, dates=dates, scores=timeline))
+    widest = dict(sorted(timeline.items(), key=lambda item: (-len(item[1]), item[0])))
+    write(out / "timeline.json", TimelinePayload(**version, dates=dates, scores=widest))
     write(out / "events.json", EventsPayload(**version, events=digests))
     write(out / "meta.json", meta)

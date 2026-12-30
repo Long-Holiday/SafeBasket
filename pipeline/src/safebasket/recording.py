@@ -1,5 +1,6 @@
 import json
 from collections import defaultdict
+from collections.abc import Mapping
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -7,7 +8,7 @@ from typing import Any
 from pydantic import AwareDatetime
 
 from .contracts.event import Article, Incident
-from .contracts.reference import City, Contract
+from .contracts.reference import City, Contract, Storage
 from .extract.deepseek_client import InvalidExtraction, Unavailable, parse_result
 from .ingest.news import parse_rss
 from .state.repository import Snapshot
@@ -79,7 +80,9 @@ class Replay:
         self.failures = entry.failures
         return entry.article
 
-    def extract(self, article: Article, today: date) -> Incident | None:
+    def extract(
+        self, article: Article, today: date, known: Mapping[str, Storage]
+    ) -> Incident | None:
         attempts = self.responses.get(article.source.key)
         if not attempts:
             raise Unavailable(f"No recorded response for {article.source.key}")
@@ -99,7 +102,7 @@ class Replay:
             choices = answer["choices"]
             content = choices[0]["message"]["content"] if choices else ""
             try:
-                return parse_result(content or "", article, today, self.cities)
+                return parse_result(content or "", article, today, self.cities, known)
             except ValueError:
                 continue
         raise InvalidExtraction("No valid recorded response")

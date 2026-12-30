@@ -1,4 +1,4 @@
-import { FOODS, type Food, type Timeline } from "@/shared/contract/risk";
+import type { Timeline } from "@/shared/contract/risk";
 
 export type Curves = ReadonlyMap<string, number[]>;
 export const TONES = [
@@ -12,10 +12,10 @@ export const TONES = [
 export const toneOf = (score: number): number =>
   TONES.findLastIndex(({ floor }) => score >= floor);
 
-export function mergeCurves(timeline: Timeline, food: Food | null): Curves {
+export function mergeCurves(timeline: Timeline, food: string | null): Curves {
   const curves = new Map<string, number[]>();
-  for (const key of food ? [food] : FOODS) {
-    for (const [adcode, scores] of Object.entries(timeline.scores[key])) {
+  for (const key of food ? [food] : Object.keys(timeline.scores)) {
+    for (const [adcode, scores] of Object.entries(timeline.scores[key] ?? {})) {
       const known = curves.get(adcode);
       curves.set(adcode, known ? scores.map((s, i) => Math.max(s, known[i] ?? 0)) : scores);
     }

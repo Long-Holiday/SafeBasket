@@ -70,6 +70,13 @@ test("走势图可用键盘逐日查看，地图可查看事件与波及城市",
   await expect(page).toHaveURL(/city=220100/);
 });
 
+test("没有风险信号的城市不列食材，并说明不等于检测合格", async ({ page }) => {
+  await page.goto("/?city=110000");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("今天没有明显风险信号");
+  await expect(page.getByText("没有报道不等于检测合格")).toBeVisible();
+  await expect(page.getByRole("slider", { name: /风险走势/ })).toHaveCount(0);
+});
+
 test("断网后仍能打开上次的城市并说明数据来自缓存", async ({ page, context }) => {
   await page.goto("/?city=140100");
   await page.evaluate(() => navigator.serviceWorker.ready);

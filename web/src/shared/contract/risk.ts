@@ -2,13 +2,6 @@ import * as z from "zod/mini";
 
 export const DAYS = 29;
 export const TODAY = 14;
-export const FOODS = [
-  "fresh_pork",
-  "frozen_pork",
-  "leafy_veg",
-  "storable_produce",
-  "aquatic",
-] as const;
 
 const score = z.int().check(z.gte(0), z.lte(100));
 const scores = z.array(score).check(z.length(DAYS));
@@ -16,11 +9,11 @@ const day = z.iso.date();
 const dates = z.array(day).check(z.length(DAYS));
 const adcode = z.string().check(z.regex(/^[1-9]\d{5}$/));
 const unit = z.number().check(z.gte(0), z.lte(1));
-const food = z.enum(FOODS);
+const food = z.string().check(z.minLength(1));
 const band = z.enum(["low", "medium", "high"]);
 const relation = z.enum(["local", "explicit_destination", "inferred"]);
 const version = {
-  schema_version: z.literal("1.0"),
+  schema_version: z.literal("2.0"),
   data_version: z.string(),
   anchor_date: day,
 };
@@ -65,7 +58,6 @@ const propagation = z.object({
 });
 
 const series = z.object({
-  label: z.string(),
   today_score: score,
   trend_7d: z.enum(["rising", "stable", "falling"]),
   scores,
@@ -96,16 +88,16 @@ export const citySchema = z.object({
   daily_advice: z.object({
     overall_level: band,
     headline: z.string(),
-    avoid_categories: z.array(food),
-    caution_categories: z.array(food),
-    safe_categories: z.array(food),
+    avoid_foods: z.array(food),
+    caution_foods: z.array(food),
+    safe_foods: z.array(food),
   }),
   events: z.record(
     z.string(),
     z.object({
       ...brief,
       propagation,
-      propagation_by_category: z.partialRecord(food, propagation),
+      propagation_by_food: z.record(food, propagation),
     }),
   ),
   series: z.record(food, series),
@@ -123,7 +115,7 @@ export const eventsSchema = z.object({
     z.object({
       ...brief,
       event_id: z.string(),
-      food_categories: z.array(food),
+      foods: z.array(food),
       is_contained: z.boolean(),
       reach: z.array(
         z.object({
@@ -137,7 +129,6 @@ export const eventsSchema = z.object({
   ),
 });
 
-export type Food = z.infer<typeof food>;
 export type Band = z.infer<typeof band>;
 export type Relation = z.infer<typeof relation>;
 export type Meta = z.infer<typeof metaSchema>;

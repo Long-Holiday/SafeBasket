@@ -3,6 +3,7 @@ from datetime import timedelta
 
 import httpx
 import pytest
+import yaml
 
 from safebasket import cli
 from safebasket.extract.deepseek_client import SYSTEM
@@ -16,7 +17,7 @@ def test_record_replays_raw_retries_without_network_or_budget(tmp_path, now, mon
     <title>哈尔滨冷库查获过期猪肉 - 新华社</title><source url="https://example.org">新华社</source>
     <link>https://example.org/report</link><pubDate>Mon, 28 Dec 2026 18:00:00 GMT</pubDate>
     </item></channel></rss>"""
-    body = "12月24日哈尔滨查获48吨问题冻猪肉，部分已运往太原。12月26日监管部门查封了冷库。"
+    body = "12月24日哈尔滨查获48吨问题冻猪肉，部分已运往太原。12月26日监管部门查封了冷库，另有冷鲜肉待查。"
     calls = []
 
     def handler(request):
@@ -52,10 +53,11 @@ def test_record_replays_raw_retries_without_network_or_budget(tmp_path, now, mon
     monkeypatch.setenv("MAX_LLM_CALLS_PER_RUN", "2")
     monkeypatch.setenv("MAX_DAILY_COST_CNY", "1")
     args = cli.parser().parse_args(["run", "--record", str(directory)])
+    rules = yaml.safe_load((args.ref_dir / "rss_queries.yaml").read_bytes())
     live = cli.run(args, now)
     assert live.active_event_count == 1 and live.pipeline_status == "healthy"
     assert FileStore(directory / "online/state").load().meta.tokens == 240
-    assert len(list((directory / "rss").glob("*.xml"))) == 6
+    assert len(list((directory / "rss").glob("*.xml"))) == len(rules["queries"])
     log = directory / "llm.jsonl"
     raw = log.read_text()
     first, second = map(json.loads, raw.splitlines())

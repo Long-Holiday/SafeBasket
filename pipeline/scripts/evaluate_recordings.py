@@ -8,8 +8,8 @@ import yaml
 from pydantic import BaseModel, TypeAdapter
 
 from safebasket.cli import ROOT, gather, reference
-from safebasket.contracts.event import Link, Report
-from safebasket.contracts.reference import Adcode, City, Food
+from safebasket.contracts.event import FoodName, Link, Report
+from safebasket.contracts.reference import Adcode, City
 from safebasket.extract.prefilter import Rules
 from safebasket.recording import Replay
 
@@ -19,7 +19,7 @@ class Review(BaseModel):
     submitted: bool = True
     origin_adcode: Adcode | None
     incident_date: date | None
-    primary_food: Food | None
+    primary_food: FoodName | None
     destinations: list[Adcode]
 
 
@@ -32,7 +32,7 @@ def score(labels: dict[str, Review], reports: list[Report]) -> dict[str, object]
         for url in hits
         if labels[url].origin_adcode == selected[url].origin_location.adcode
         and labels[url].incident_date == selected[url].incident_date
-        and labels[url].primary_food == selected[url].food_categories[0]
+        and labels[url].primary_food == selected[url].food_names[0]
         and set(labels[url].destinations) == {d.adcode for d in selected[url].explicit_destinations}
     }
     return {

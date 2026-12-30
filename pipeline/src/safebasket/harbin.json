@@ -6,8 +6,10 @@
   "incident_date": "2026-12-24",
   "exposure_or_seizure_date": "2026-12-26",
   "is_seized_or_recalled": true,
-  "food_categories": ["frozen_pork", "fresh_pork"],
-  "specific_foods": ["冷链冻猪排", "白条猪肉"],
+  "foods": [
+    {"name": "冻猪肉", "mention": "冻猪肉", "storage": "frozen"},
+    {"name": "鲜猪肉", "mention": "冷鲜肉", "storage": "chilled"}
+  ],
   "hazard_type": "pathogen_and_spoilage",
   "hazard_severity": 4,
   "supply_chain_level": "L3",

@@ -5,11 +5,10 @@ import math
 from datetime import date, timedelta
 
 import numpy as np
-from pydantic import TypeAdapter
 
 from safebasket.cli import ROOT, reference
 from safebasket.contracts.calibration import InspectionRecord, LogisticsFlowRecord
-from safebasket.contracts.event import ActiveEvent, Alert, Incident, Report, Source
+from safebasket.contracts.event import ActiveEvent, Alert, Food, Incident, Report, Source
 from safebasket.contracts.reference import City, Edge, Parameters
 from safebasket.model.calibration import (
     _prior_flow_matrix,
@@ -34,7 +33,7 @@ def _generate_synthetic_dataset(
     true_outbound: dict[str, float] = {"23": 1.55, "41": 1.45, "37": 1.35}
     base_net = Network(cities, edges, params)
     true_mat = _prior_flow_matrix(
-        "frozen_pork",
+        "frozen",
         cities,
         edges,
         params,
@@ -53,7 +52,7 @@ def _generate_synthetic_dataset(
                     LogisticsFlowRecord(
                         origin_adcode=e.source,
                         target_adcode=e.target,
-                        food_category="frozen_pork",
+                        storage="frozen",
                         volume_tons=round(vol, 2),
                         mean_transit_days=round(e.days * float(rng.uniform(0.9, 1.15)), 3),
                     )
@@ -71,8 +70,7 @@ def _generate_synthetic_dataset(
             incident_date=inc_day,
             exposure_or_seizure_date=seize_day,
             is_seized_or_recalled=True,
-            food_categories=["frozen_pork"],
-            specific_foods=["冻猪肉"],
+            foods=[Food(name="冻猪肉", mention="冻猪肉", storage="frozen")],
             hazard_type="pathogen",
             hazard_severity=int(rng.integers(3, 6)),
             supply_chain_level="L3",
@@ -98,7 +96,7 @@ def _generate_synthetic_dataset(
             InspectionRecord(
                 inspection_date=start,
                 adcode=hubs[0],
-                food_category="frozen_pork",
+                storage="frozen",
                 sample_count=10,
                 fail_count=0,
             )
@@ -111,7 +109,7 @@ def _generate_synthetic_dataset(
         data_source_note="synthetic_truth",
     )
     true_net = Network(cities, edges, params, true_cal)
-    true_spreads = {e.event_id: true_net.spread_with_variance(e, "frozen_pork") for e in events}
+    true_spreads = {e.event_id: true_net.spread_with_variance(e, "frozen") for e in events}
 
     true_city_rate = {
         c: float(0.008 if c[:2] in ("11", "31") else 0.025 if c[:2] in ("44", "45") else 0.015)
@@ -134,7 +132,7 @@ def _generate_synthetic_dataset(
                     continue
                 val = impulse(
                     ev,
-                    "frozen_pork",
+                    "frozen",
                     [hit.propagation],
                     params,
                     day,
@@ -151,7 +149,7 @@ def _generate_synthetic_dataset(
                 InspectionRecord(
                     inspection_date=day,
                     adcode=code,
-                    food_category="frozen_pork",
+                    storage="frozen",
                     sample_count=n_samp,
                     fail_count=fails,
                     source="synthetic_truth",
@@ -160,17 +158,9 @@ def _generate_synthetic_dataset(
     return events, inspections, logistics
 
 
-def _recordings_footprint(
+def _simulation_footprint(
     cities: dict[str, City], edges: list[Edge], params: Parameters
 ) -> dict[str, object]:
-    rec_root = ROOT / ".recordings"
-    reports: list[Report] = []
-    for sub in ("20261229", "verification", "holdout", "categories"):
-        folder = rec_root / sub
-        if not folder.exists():
-            continue
-        for rp in folder.rglob("reports.json"):
-            reports.extend(TypeAdapter(list[Report]).validate_json(rp.read_bytes()))
     alert = Alert.model_validate_json((ROOT / "pipeline/src/safebasket/harbin.json").read_bytes())
     harbin = activate(
         Report(
@@ -184,8 +174,8 @@ def _recordings_footprint(
     )
     net = Network(cities, edges, params)
     harbin_summary: dict[str, object] = {}
-    for food in ("frozen_pork", "fresh_pork"):
-        sp = net.spread(harbin, food)
+    for storage in ("frozen", "chilled"):
+        sp = net.spread(harbin, storage)
         inferred = sorted(
             (
                 (p.transfer_weight, c, cities[c].short)
@@ -194,7 +184,7 @@ def _recordings_footprint(
             ),
             reverse=True,
         )
-        harbin_summary[food] = {
+        harbin_summary[storage] = {
             "total_cities": len(sp),
             "inferred_cities": len(inferred),
             "top_5_inferred": [(c, name, round(w, 4)) for w, c, name in inferred[:5]],
@@ -202,7 +192,7 @@ def _recordings_footprint(
             "taiyuan_weight": round(sp["140100"].transfer_weight, 4) if "140100" in sp else 0.0,
             "guangzhou_weight": round(sp["440100"].transfer_weight, 4) if "440100" in sp else 0.0,
         }
-    return {"harbin_simulation": harbin_summary, "recorded_reports_loaded": len(reports)}
+    return harbin_summary
 
 
 def main() -> None:
@@ -215,17 +205,17 @@ def main() -> None:
         i = base_net.index[rec.origin_adcode]
         j = base_net.index[rec.target_adcode]
         obs_by_origin.setdefault(i, []).append((j, rec.volume_tons))
-    uncal_mat = _prior_flow_matrix("frozen_pork", cities, edges, params, {}, 0.0, 1.0, base_net)
+    uncal_mat = _prior_flow_matrix("frozen", cities, edges, params, {}, 0.0, 1.0, base_net)
     uncal_kl = _weighted_kl(uncal_mat, obs_by_origin)
 
     hyper, _, out_over = calibrate_logistics(logistics, cities, edges, params)
-    mix, r_scale, prior_tons = hyper["frozen_pork"]
+    mix, r_scale, prior_tons = hyper["frozen"]
     cal_mat = _prior_flow_matrix(
-        "frozen_pork",
+        "frozen",
         cities,
         edges,
         params,
-        out_over.get("frozen_pork", {}),
+        out_over.get("frozen", {}),
         mix,
         r_scale,
         base_net,
@@ -248,7 +238,7 @@ def main() -> None:
             },
         },
         "rolling_origin_cv": {k: v.model_dump() for k, v in metrics.items()},
-        "recordings_footprint": _recordings_footprint(cities, edges, params),
+        "harbin_simulation": _simulation_footprint(cities, edges, params),
     }
     print(json.dumps(report, indent=2, ensure_ascii=False))
 

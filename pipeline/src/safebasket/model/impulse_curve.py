@@ -6,7 +6,7 @@ from scipy.special import gammainc, gammaincinv
 
 from safebasket.contracts.event import ActiveEvent
 from safebasket.contracts.output import TODAY, Propagation
-from safebasket.contracts.reference import Food, Parameters
+from safebasket.contracts.reference import Parameters, Storage
 
 type Vector = NDArray[np.float64]
 
@@ -17,7 +17,7 @@ _Q_WEIGHTS = 0.5 * _GL_W
 
 def impulse(
     event: ActiveEvent,
-    food: Food,
+    storage: Storage,
     routes: list[Propagation],
     params: Parameters,
     today: date,
@@ -25,7 +25,7 @@ def impulse(
     shelf_scale: float = 1.0,
     seizure_scale: float = 1.0,
 ) -> Vector:
-    cfg = params.categories[food]
+    cfg = params.storages[storage]
     level = event.supply_chain_level
     offsets = np.arange(-TODAY, TODAY + 1, dtype=np.float64)
     age = offsets + (today - event.incident_date).days

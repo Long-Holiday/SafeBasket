@@ -3,7 +3,7 @@ import type { Meta } from "@/shared/contract/risk";
 import { notices } from "./notice";
 
 const meta: Meta = {
-  schema_version: "1.0",
+  schema_version: "2.0",
   data_version: "v",
   anchor_date: "2026-12-29",
   updated_at_cst: "2026-12-29 14:00",

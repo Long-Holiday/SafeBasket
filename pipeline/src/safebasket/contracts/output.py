@@ -3,8 +3,8 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, PlainSerializer, model_validator
 
-from .event import ActiveEvent, Source
-from .reference import FOODS, Adcode, Contract, Food, Level, Text, Unit
+from .event import ActiveEvent, FoodName, Source
+from .reference import Adcode, Contract, Level, Text, Unit
 
 type Score = Annotated[int, Field(ge=0, le=100, strict=True)]
 type Scores = Annotated[list[Score], Field(min_length=29, max_length=29)]
@@ -14,7 +14,7 @@ TODAY = 14
 
 
 class Version(Contract):
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["2.0"] = "2.0"
     data_version: Text
     anchor_date: date
 
@@ -32,7 +32,7 @@ class CitySummary(Contract):
     province: Text
     today_max_score: Score
     peak_7d_score: Score
-    top_category: Food
+    top_food: FoodName | None
     level: Band
 
 
@@ -96,7 +96,7 @@ class EventBrief(Contract):
 
 class Trace(EventBrief):
     propagation: Propagation
-    propagation_by_category: dict[Food, Propagation]
+    propagation_by_food: dict[FoodName, Propagation]
 
 
 class Reach(Contract):
@@ -108,7 +108,7 @@ class Reach(Contract):
 
 class EventDigest(EventBrief):
     event_id: Text
-    food_categories: list[Food] = Field(min_length=1)
+    foods: list[FoodName] = Field(min_length=1)
     is_contained: bool
     reach: list[Reach]
 
@@ -119,7 +119,7 @@ class EventsPayload(Version):
 
 class TimelinePayload(Version):
     dates: list[date] = Field(min_length=29, max_length=29)
-    scores: dict[Food, dict[Adcode, Scores]]
+    scores: dict[FoodName, dict[Adcode, Scores]]
 
 
 class Contribution(Contract):
@@ -130,7 +130,6 @@ class Contribution(Contract):
 
 
 class Series(Contract):
-    label: Text
     today_score: Score
     trend_7d: Literal["rising", "stable", "falling"]
     scores: Scores
@@ -163,9 +162,9 @@ class Series(Contract):
 class Advice(Contract):
     overall_level: Band
     headline: Text
-    avoid_categories: list[Food]
-    caution_categories: list[Food]
-    safe_categories: list[Food]
+    avoid_foods: list[FoodName]
+    caution_foods: list[FoodName]
+    safe_foods: list[FoodName]
 
 
 class CityRiskPayload(Version):
@@ -176,23 +175,21 @@ class CityRiskPayload(Version):
     today_index: Literal[14] = 14
     daily_advice: Advice
     events: dict[str, Trace]
-    series: dict[Food, Series]
+    series: dict[FoodName, Series]
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
         if self.dates != [self.anchor_date + timedelta(days=i) for i in range(-14, 15)]:
             raise ValueError("Invalid timeline")
         advice = self.daily_advice
-        if sorted(
-            advice.safe_categories + advice.caution_categories + advice.avoid_categories
-        ) != sorted(FOODS) or set(self.series) != set(FOODS):
-            raise ValueError("Invalid food coverage")
+        if advice.avoid_foods + advice.caution_foods + advice.safe_foods != list(self.series):
+            raise ValueError("Advice must cover every food in descending risk order")
         for food, series in self.series.items():
             for points in series.point_explanations.values():
                 for point in points:
                     if (
                         point.event_id not in self.events
-                        or food not in self.events[point.event_id].propagation_by_category
+                        or food not in self.events[point.event_id].propagation_by_food
                     ):
                         raise ValueError("Dangling event reference")
         return self

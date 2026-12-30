@@ -1,21 +1,25 @@
-import { type CityRisk, FOODS, type Food, type Series, TODAY } from "@/shared/contract/risk";
-import { BANDS, bandOf, FOOD_NAMES } from "@/shared/contract/wording";
+import { type CityRisk, TODAY } from "@/shared/contract/risk";
+import { BANDS, bandOf } from "@/shared/contract/wording";
 import { monthDay } from "@/shared/lib/date";
 
-const advise = (foods: Food[], action: string): string[] =>
-  foods.length
-    ? [...foods.map((food, i) => FOOD_NAMES[food] + (i < foods.length - 1 ? "、" : "")), action]
-    : [];
+const NAMED = 3;
 
-export function verdict({ avoid_categories, caution_categories }: CityRisk["daily_advice"]): string[] {
-  const avoid = advise(avoid_categories, caution_categories.length ? "先别买，" : "先别买");
-  const phrases = [...avoid, ...advise(caution_categories, "挑着买")];
+function advise(foods: string[], action: string): string[] {
+  if (!foods.length) return [];
+  const named = foods.slice(0, NAMED);
+  const rest = foods.length > NAMED ? `等${foods.length}种` : "";
+  return [...named.map((food, i) => food + (i < named.length - 1 ? "、" : rest)), action];
+}
+
+export function verdict({ avoid_foods, caution_foods }: CityRisk["daily_advice"]): string[] {
+  const avoid = advise(avoid_foods, caution_foods.length ? "先别买，" : "先别买");
+  const phrases = [...avoid, ...advise(caution_foods, "挑着买")];
   return phrases.length ? phrases : ["今天没有", "明显风险信号"];
 }
 
-export function outlook(series: Record<Food, Series>, dates: string[]): string | null {
+export function outlook(series: CityRisk["series"], dates: string[]): string | null {
   const daily = dates.map((_, index) =>
-    Math.max(...FOODS.map((food) => series[food].scores[index] ?? 0)),
+    Math.max(0, ...Object.values(series).map(({ scores }) => scores[index] ?? 0)),
   );
   const now = BANDS[bandOf(daily[TODAY] ?? 0)].floor;
   const ahead = daily.slice(TODAY + 1);

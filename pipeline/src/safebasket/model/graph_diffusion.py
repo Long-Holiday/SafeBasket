@@ -10,7 +10,7 @@ from numpy.typing import NDArray
 from safebasket.contracts.calibration import CalibrationArtifact
 from safebasket.contracts.event import ActiveEvent
 from safebasket.contracts.output import Propagation
-from safebasket.contracts.reference import City, Diffusion, Edge, Food, Level, Parameters
+from safebasket.contracts.reference import City, Diffusion, Edge, Level, Parameters, Storage
 
 type Matrix = NDArray[np.float64]
 
@@ -56,7 +56,7 @@ def bounded_routes(graph: nx.DiGraph[str], origin: str, rule: Diffusion) -> dict
 
 
 @dataclass
-class _FoodFlow:
+class _StorageFlow:
     graph: nx.DiGraph[str]
     q: Matrix
     d: Matrix
@@ -89,10 +89,10 @@ class Network:
         ).astype(np.float64)
         self._dist_matrix: Matrix | None = None
         self._intervening: Matrix | None = None
-        self._flows: dict[Food, _FoodFlow] = {}
-        self.graphs: dict[Food, nx.DiGraph[str]] = {}
-        self.routes: dict[tuple[str, Food, Level], dict[str, Route]] = {}
-        self._multi: dict[tuple[str, Food, Level], dict[str, tuple[float, float, float]]] = {}
+        self._flows: dict[Storage, _StorageFlow] = {}
+        self.graphs: dict[Storage, nx.DiGraph[str]] = {}
+        self.routes: dict[tuple[str, Storage, Level], dict[str, Route]] = {}
+        self._multi: dict[tuple[str, Storage, Level], dict[str, tuple[float, float, float]]] = {}
 
     def _pair_distances(self) -> tuple[Matrix, Matrix]:
         if self._dist_matrix is None or self._intervening is None:
@@ -116,18 +116,18 @@ class Network:
             self._intervening = intervening
         return self._dist_matrix, self._intervening
 
-    def _flow(self, food: Food) -> _FoodFlow:
-        if food in self._flows:
-            return self._flows[food]
+    def _flow(self, storage: Storage) -> _StorageFlow:
+        if storage in self._flows:
+            return self._flows[storage]
         n = len(self.codes)
-        cfg = self.params.categories[food]
-        cat_cal = self.calibration.categories[food] if self.calibration else None
-        radius = cfg.cold_chain_radius_km * (cat_cal.radius_scale if cat_cal else 1.0)
-        mix = cat_cal.flow_radiation_mix if cat_cal else self.params.flow_radiation_mix
-        prior_tons = cat_cal.logistics_prior_tons if cat_cal else 500.0
-        outbound: dict[str, float] = dict(self.params.outbound.get(food, {}))
+        cfg = self.params.storages[storage]
+        fitted = self.calibration.storages[storage] if self.calibration else None
+        radius = cfg.cold_chain_radius_km * (fitted.radius_scale if fitted else 1.0)
+        mix = fitted.flow_radiation_mix if fitted else self.params.flow_radiation_mix
+        prior_tons = fitted.logistics_prior_tons if fitted else 500.0
+        outbound: dict[str, float] = dict(self.params.outbound.get(storage, {}))
         if self.calibration:
-            outbound.update(self.calibration.outbound_overrides.get(food, {}))
+            outbound.update(self.calibration.outbound_overrides.get(storage, {}))
 
         edge_map: dict[tuple[int, int], tuple[float, float]] = {}
         for e in self.edges:
@@ -137,7 +137,7 @@ class Network:
         obs_days: dict[tuple[int, int], float] = {}
         if self.calibration:
             for obs in self.calibration.logistics_edges:
-                if obs.food_category != food:
+                if obs.storage != storage:
                     continue
                 pair = (self.index[obs.source], self.index[obs.target])
                 obs_volume[pair] = obs_volume.get(pair, 0.0) + obs.observed_tons
@@ -218,7 +218,7 @@ class Network:
 
         qd = q * d_mat
         qd2 = q * (d_mat**2)
-        flow = _FoodFlow(
+        flow = _StorageFlow(
             graph=graph,
             q=q,
             d=d_mat,
@@ -227,17 +227,17 @@ class Network:
             qd2=qd2,
             local_retention=r_local,
         )
-        self._flows[food] = flow
-        self.graphs[food] = graph
+        self._flows[storage] = flow
+        self.graphs[storage] = graph
         return flow
 
-    def graph(self, food: Food) -> nx.DiGraph[str]:
-        return self._flow(food).graph
+    def graph(self, storage: Storage) -> nx.DiGraph[str]:
+        return self._flow(storage).graph
 
-    def paths(self, origin: str, food: Food, level: Level) -> dict[str, Route]:
-        key = origin, food, level
+    def paths(self, origin: str, storage: Storage, level: Level) -> dict[str, Route]:
+        key = origin, storage, level
         if key not in self.routes:
-            graph = self.graph(food)
+            graph = self.graph(storage)
             rule = self.params.supply_levels[level]
             if rule.max_hops is not None:
                 paths = bounded_routes(graph, origin, rule)
@@ -255,15 +255,15 @@ class Network:
         return self.routes[key]
 
     def multipath(
-        self, origin: str, food: Food, level: Level
+        self, origin: str, storage: Storage, level: Level
     ) -> dict[str, tuple[float, float, float]]:
-        key = origin, food, level
+        key = origin, storage, level
         if key in self._multi:
             return self._multi[key]
         if level == "L1":
             self._multi[key] = {}
             return {}
-        flow = self._flow(food)
+        flow = self._flow(storage)
         rule = self.params.supply_levels[level]
         u = self.index[origin]
         max_hops = rule.max_hops if rule.max_hops is not None else 8
@@ -316,7 +316,7 @@ class Network:
         self._multi[key] = result
         return result
 
-    def spread_with_variance(self, event: ActiveEvent, food: Food) -> dict[str, SpreadPath]:
+    def spread_with_variance(self, event: ActiveEvent, storage: Storage) -> dict[str, SpreadPath]:
         origin = event.origin_location.adcode
         level = event.supply_chain_level
         rule = self.params.supply_levels[level]
@@ -334,15 +334,15 @@ class Network:
         if level == "L1":
             return result
         explicit = {d.adcode for d in event.explicit_destinations}
-        multi = self.multipath(origin, food, level)
-        paths = self.paths(origin, food, level)
+        multi = self.multipath(origin, storage, level)
+        paths = self.paths(origin, storage, level)
         for target in sorted((multi.keys() | explicit) - {origin}):
             metrics = multi.get(target)
             if metrics is None and target in explicit:
-                metrics = self.multipath(origin, food, "L4").get(target)
+                metrics = self.multipath(origin, storage, "L4").get(target)
             route = paths.get(target)
             if route is None:
-                route = self.paths(origin, food, "L4").get(target)
+                route = self.paths(origin, storage, "L4").get(target)
             if route is None:
                 raise ValueError(f"Unreachable named destination: {target}")
             hit_prob = metrics[0] if metrics is not None else math.exp(-route.cost)
@@ -365,7 +365,8 @@ class Network:
             )
         return result
 
-    def spread(self, event: ActiveEvent, food: Food) -> dict[str, Propagation]:
+    def spread(self, event: ActiveEvent, storage: Storage) -> dict[str, Propagation]:
         return {
-            code: item.propagation for code, item in self.spread_with_variance(event, food).items()
+            code: item.propagation
+            for code, item in self.spread_with_variance(event, storage).items()
         }

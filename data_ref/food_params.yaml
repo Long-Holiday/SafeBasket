@@ -13,10 +13,8 @@ supply_levels:
   L3: {max_hops: 3, max_km: null, diffusion_gain: 0.65, dist_lag_days: 1.5, explicit_floor: 0.72, explicit_gain: 0.85, cutoff: 0.02}
   L4: {max_hops: null, max_km: null, diffusion_gain: 0.90, dist_lag_days: 2.0, explicit_floor: 0.85, explicit_gain: 0.95, cutoff: 0.015}
 
-categories:
-  fresh_pork:
-    label: "鲜猪肉"
-    color: "#E11D48"
+storages:
+  chilled:   # 鲜肉、禽等冷鲜短保食材
     cold_chain_radius_km: 450
     local_retention: 0.45
     weibull_shape_beta: 2.0
@@ -25,9 +23,7 @@ categories:
     seizure_half_life_days: { L1: 0.8, L2: 1.5, L3: 2.5, L4: 3.5 }
     seizure_residual_floor: { L1: 0.02, L2: 0.04, L3: 0.06, L4: 0.08 }
 
-  frozen_pork:
-    label: "冻猪肉"
-    color: "#9333EA"
+  frozen:   # 冷冻食材
     cold_chain_radius_km: 1800
     local_retention: 0.20
     weibull_shape_beta: 1.3
@@ -36,9 +32,7 @@ categories:
     seizure_half_life_days: { L1: 1.5, L2: 3.0, L3: 5.0, L4: 7.0 }
     seizure_residual_floor: { L1: 0.03, L2: 0.08, L3: 0.12, L4: 0.15 }
 
-  leafy_veg:
-    label: "叶菜"
-    color: "#16A34A"
+  perishable:   # 叶菜、豆制品等数日内变质食材
     cold_chain_radius_km: 300
     local_retention: 0.55
     weibull_shape_beta: 2.3
@@ -47,9 +41,7 @@ categories:
     seizure_half_life_days: { L1: 0.7, L2: 1.2, L3: 2.0, L4: 2.5 }
     seizure_residual_floor: { L1: 0.01, L2: 0.03, L3: 0.05, L4: 0.06 }
 
-  storable_produce:
-    label: "耐储果蔬"
-    color: "#EA580C"
+  durable:   # 根茎、瓜果、鲜蛋等耐储食材
     cold_chain_radius_km: 1200
     local_retention: 0.30
     weibull_shape_beta: 1.6
@@ -58,9 +50,7 @@ categories:
     seizure_half_life_days: { L1: 1.0, L2: 2.0, L3: 3.5, L4: 4.5 }
     seizure_residual_floor: { L1: 0.02, L2: 0.05, L3: 0.08, L4: 0.10 }
 
-  aquatic:
-    label: "水产"
-    color: "#0284C7"
+  live:   # 鲜活及冰鲜水产
     cold_chain_radius_km: 800
     local_retention: 0.40
     weibull_shape_beta: 1.9
@@ -68,3 +58,12 @@ categories:
     hazard_align_multiplier: 1.10
     seizure_half_life_days: { L1: 0.8, L2: 1.5, L3: 3.0, L4: 4.0 }
     seizure_residual_floor: { L1: 0.02, L2: 0.05, L3: 0.08, L4: 0.10 }
+
+  ambient:   # 米面粮油、调味品、酒水等常温包装食品
+    cold_chain_radius_km: 1800
+    local_retention: 0.20
+    weibull_shape_beta: 1.2
+    weibull_scale_lambda_days: 60.0
+    hazard_align_multiplier: 1.00
+    seizure_half_life_days: { L1: 1.5, L2: 3.0, L3: 5.0, L4: 7.0 }
+    seizure_residual_floor: { L1: 0.03, L2: 0.08, L3: 0.12, L4: 0.15 }

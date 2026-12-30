@@ -5,9 +5,9 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, PositiveInt, m
 type Adcode = Annotated[str, Field(pattern=r"^[1-9][0-9]{5}$")]
 type Unit = Annotated[float, Field(ge=0, le=1)]
 type Text = Annotated[str, Field(min_length=1, max_length=500)]
-Food = Literal["fresh_pork", "frozen_pork", "leafy_veg", "storable_produce", "aquatic"]
+Storage = Literal["chilled", "frozen", "perishable", "durable", "live", "ambient"]
 Level = Literal["L1", "L2", "L3", "L4"]
-FOODS: tuple[Food, ...] = get_args(Food)
+STORAGES: tuple[Storage, ...] = get_args(Storage)
 LEVELS = get_args(Level)
 
 
@@ -54,9 +54,7 @@ class Diffusion(Contract):
     cutoff: Unit
 
 
-class Category(Contract):
-    label: Text
-    color: str
+class StorageParams(Contract):
     cold_chain_radius_km: PositiveFloat
     local_retention: float = Field(default=0.35, ge=0.05, le=0.90)
     weibull_shape_beta: PositiveFloat
@@ -70,8 +68,8 @@ class Parameters(Contract):
     schema_version: Literal["1.0"]
     severity_base: dict[int, Unit]
     supply_levels: dict[Level, Diffusion]
-    categories: dict[Food, Category]
-    outbound: dict[Food, dict[str, Annotated[float, Field(ge=0.5, le=1.6)]]] = {}
+    storages: dict[Storage, StorageParams]
+    outbound: dict[Storage, dict[str, Annotated[float, Field(ge=0.5, le=1.6)]]] = {}
     flow_origin_exp: float = Field(default=0.25, ge=0, le=2)
     flow_dest_exp: float = Field(default=0.50, ge=0, le=2)
     hub_capacity_boost: float = Field(default=0.50, ge=0, le=3)
@@ -81,11 +79,11 @@ class Parameters(Contract):
 
     @model_validator(mode="after")
     def complete(self) -> Self:
-        if set(self.severity_base) != set(range(1, 6)) or set(self.categories) != set(FOODS):
-            raise ValueError("Incomplete food/severity table")
+        if set(self.severity_base) != set(range(1, 6)) or set(self.storages) != set(STORAGES):
+            raise ValueError("Incomplete storage/severity table")
         if set(self.supply_levels) != set(LEVELS):
             raise ValueError("Missing supply level")
-        for cfg in self.categories.values():
+        for cfg in self.storages.values():
             if set(cfg.seizure_half_life_days) != set(LEVELS) or set(
                 cfg.seizure_residual_floor
             ) != set(LEVELS):

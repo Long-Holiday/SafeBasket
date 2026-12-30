@@ -5,8 +5,6 @@ import { Guide } from "@/features/guide/Guide";
 import { FoodCards } from "@/features/today/FoodCards";
 import { TodayHero } from "@/features/today/TodayHero";
 import { verdict } from "@/features/today/verdict";
-import type { CitySnapshot } from "@/shared/api/client";
-import { FOODS, type Food } from "@/shared/contract/risk";
 import { cityOf } from "@/shared/geo/cities";
 import { recall, remember } from "@/shared/lib/storage";
 import styles from "./App.module.css";
@@ -15,11 +13,6 @@ import { notices } from "./notice";
 import { ShareButton } from "./ShareButton";
 import { linkTo, recentCities, useCity } from "./useCity";
 import { useCityRisk } from "./useCityRisk";
-
-const riskiest = ({ city }: CitySnapshot): Food =>
-  FOODS.reduce((top, food) =>
-    city.series[food].today_score > city.series[top].today_score ? food : top,
-  );
 
 function LargeText() {
   const [large, setLarge] = useState(() => recall("large_text") === "1");
@@ -38,7 +31,7 @@ export function App() {
   const { adcode, chosen, choose } = useCity();
   const { snapshot, pending, failed, retry } = useCityRisk(adcode);
   const [picking, setPicking] = useState(false);
-  const [picked, setPicked] = useState<{ adcode: string; food: Food } | null>(null);
+  const [picked, setPicked] = useState<{ adcode: string; food: string } | null>(null);
   const detail = useRef<HTMLDivElement>(null);
   const place = cityOf(adcode);
 
@@ -51,7 +44,7 @@ export function App() {
     if (target !== adcode || !chosen) choose(target);
     scrollTo({ top: 0, behavior: "smooth" });
   };
-  const inspect = (food: Food) => {
+  const inspect = (food: string) => {
     setPicked({ adcode, food });
     requestAnimationFrame(() => {
       const top = detail.current?.getBoundingClientRect().top ?? 0;
@@ -73,7 +66,9 @@ export function App() {
       )}
     </>
   );
-  const food = picked?.adcode === adcode ? picked.food : snapshot && riskiest(snapshot);
+  const foods = Object.entries(snapshot?.city.series ?? {});
+  const [food, series] =
+    foods.find(([name]) => picked?.adcode === adcode && picked.food === name) ?? foods[0] ?? [];
 
   return (
     <>
@@ -94,13 +89,20 @@ export function App() {
         </div>
       )}
       <main aria-busy={pending}>
-        {snapshot && food ? (
+        {snapshot ? (
           <div className={styles.report} data-stale={snapshot.city.adcode !== adcode || undefined}>
             <TodayHero risk={snapshot.city} notice={snapshot.meta.degraded_notice} actions={actions}>
               <FoodCards series={snapshot.city.series} selected={food} onSelect={inspect} />
             </TodayHero>
             <div ref={detail}>
-              <ForecastPanel key={`${adcode}-${food}`} risk={snapshot.city} food={food} />
+              {food && series && (
+                <ForecastPanel
+                  key={`${adcode}-${food}`}
+                  risk={snapshot.city}
+                  food={food}
+                  series={series}
+                />
+              )}
             </div>
           </div>
         ) : (

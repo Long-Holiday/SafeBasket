@@ -15,7 +15,7 @@ uv run --env-file .env safebasket run
 - `--simulation` 固定在北京时间 2026-12-29 14:00，仅加载 `src/safebasket/harbin.json` 中的虚构案例，默认写到 `../dist/demo/`，不读取或写入正式状态。不要把演示产物当作真实事件发布。
 - `--dry-run` 不联网、不更新目标目录，在临时目录执行计算和全量输出校验。`--skip-llm` 不采集，但应用人工纠偏、按北京时间重算并保存状态。未配置密钥也走离线降级。
 - 默认 `--ref-dir ../data_ref --state-dir ../.state --out-dir ../web/public/data`。在线运行可覆盖 `--lookback-hours 24` 或 `48`，自动模式距上次完整成功超过 12 小时补采 48 小时。单机请串行运行，同一目录只允许一个写入者。
-- `DEEPSEEK_MODEL` 默认 `deepseek-flash`，结构化抽取关闭思考模式，避免推理占用 700 token 输出预算。每次 HTTP 尝试都消耗 `MAX_LLM_CALLS_PER_RUN`（默认及上限 40），相邻请求至少间隔 4.01 秒。`MAX_DAILY_COST_CNY` 默认 2，按北京时间归零。按每百万输入/输出 token 2/8 元估算，先按字节预留，返回用量后结算。重试失败仍扣预留额。**这是应用估算，不是服务商账单硬上限**；更换模型、调整价格、进程崩溃或丢失状态会影响估算。
+- `DEEPSEEK_MODEL` 默认 `deepseek-flash`，结构化抽取关闭思考模式，避免推理占用 1500 token 输出预算。每次 HTTP 尝试都消耗 `MAX_LLM_CALLS_PER_RUN`（默认及上限 40），相邻请求至少间隔 4.01 秒。`MAX_DAILY_COST_CNY` 默认 2，按北京时间归零。按每百万输入/输出 token 2/8 元估算，先按字节预留，返回用量后结算。重试失败仍扣预留额。**这是应用估算，不是服务商账单硬上限**；更换模型、调整价格、进程崩溃或丢失状态会影响估算。
 
 ## 真实样本录制与离线评估
 
@@ -29,25 +29,31 @@ uv run safebasket run --replay ../.recordings/new-batch --dry-run
 
 回放按录制时间重新解析 RSS、聚类、校验已有模型回答，使用当前参考表、人工修正和模型参数，输出到 `replay/`。回放始终离线，缺少模型响应会中断送审并返回 `degraded_llm`，正文、标题、来源或发布日期不一致会报错。改提示词或换模型需要新样本才能评估模型自身变化。回放日志中的 token 是复用的历史用量。
 
-按新闻原文制作 `review.json` 数组后，可执行下列评估。每项填写送审稿的 `source`（规范化 URL）、`origin_adcode`、`incident_date`、`primary_food` 及 `destinations`（已证实的目的地代码数组）。拒绝样本的城市、日期和品类填 `null`，目的地填 `[]`。缺少原始回答的样本标记 `submitted: false`。目录可包含多个按日期录制的子批次，标签按 URL 唯一。
+按新闻原文制作 `review.json` 数组后，可执行下列评估。每项填写送审稿的 `source`（规范化 URL）、`origin_adcode`、`incident_date`、`primary_food` 及 `destinations`（已证实的目的地代码数组）。`primary_food` 填食材规范名。拒绝样本的城市、日期和食材填 `null`，目的地填 `[]`。缺少原始回答的样本标记 `submitted: false`。目录可包含多个按日期录制的子批次，标签按 URL 唯一。
 
 ```sh
-uv run python scripts/evaluate_recordings.py ../.recordings/20261229 ../.recordings/verification ../.recordings/holdout ../.recordings/categories
+uv run python scripts/evaluate_recordings.py ../.recordings/new-batch
 ```
 
 评估按新闻逐篇比较收录精确率、召回率和错误来源。`exact_fields` 要求事件城市、日期、主食材和明确流向全部一致。食安事件是否收录与市场流通风险分开判断，原文明确整批受控且未流入市场时保留事件，跳过市场风险传播。
 
 日期归一化参考 Chang 与 Manning 的 SUTime（LREC 2012，ACL Anthology L12-1122），事件字段的原文核验参考 Li 等的文档级论元抽取研究（NAACL 2021，DOI 10.18653/v1/2021.naacl-main.69）。跨稿归并结合时间、地点和参与实体，参考 Bugert 等的跨语料事件共指研究（Computational Linguistics 2021，DOI 10.1162/coli_a_00407）。本项目用本地规则核验中文报道，按独立新闻窗口检查误报和漏报。
 
+## 食材识别与归并
+
+食材名称不设固定清单，由模型从新闻中逐一提取，每项含规范名 `name`、原文写法 `mention` 和储运条件 `storage`。每次提取都会附上活跃事件及本轮已提取的食材名 `known_foods`，别名和俗称沿用已有名称，同名食材合并并沿用已有储运条件。原文找不到的食材会被丢弃，“蔬菜”“水产”等统称不作为食材名。
+
+预测参数不按食材单独设置，由 `storage` 对应到 `food_params.yaml` 的六类储运参数：`chilled` 冷鲜、`frozen` 冷冻、`perishable` 短保、`durable` 耐储、`live` 鲜活水产、`ambient` 常温。校准用的抽检与物流记录同样以 `storage` 标注。
+
 ## 数据契约与运维
 
-产物目录包含 `meta.json`、`summary.json`、`cities/{adcode}.json`、`timeline.json`（各品类有风险城市的 29 天分数）和 `events.json`（全国活跃事件及其波及城市）。
+产物目录包含 `meta.json`、`summary.json`、`cities/{adcode}.json`、`timeline.json`（各食材有风险城市的 29 天分数，按波及城市数排序）和 `events.json`（全国活跃事件及其波及城市）。
 
-`meta.json` 指向本批次，`summary.json` 包含 340 城概览，`cities/{adcode}.json` 包含 5 类食材从 D−14 到 D+14 的 29 个日点。读取时核对三个文件的 `data_version`（UTC 精确到秒），不同则重新获取。生成后先全量校验，再逐文件替换，最后更新 `meta.json`；整批原子上线应由静态托管层完成。
+`meta.json` 指向本批次，`summary.json` 包含 340 城概览，`cities/{adcode}.json` 仅包含对该城市有风险信号的食材，按今日分数降序，每种从 D−14 到 D+14 共 29 个日点，没有信号时为空。读取时核对三个文件的 `data_version`（UTC 精确到秒），不同则重新获取。生成后先全量校验，再逐文件替换，最后更新 `meta.json`；整批原子上线应由静态托管层完成。
 
-`pipeline_status` 为 `healthy`、`degraded_ingest`、`degraded_llm` 或 `simulation`。调用方必须展示非健康提示。低分或零分仅表示已收录事件的模型信号弱，**不代表检测合格或购买安全**。`peak_7d_score` 包含今天至 D+7；`trend_7d` 对比 D+7 与今天，相差至少 5 分才标记升降。分值达到 10 的当日、未来和部分历史拐点带归因；`propagation_by_category` 区分同一事件在不同食材上的路径。只把 `explicit_destination` 解读为报道提及目的地，中转节点和时间始终是估算。展示新闻标题、摘要时使用纯文本，不渲染为 HTML。
+`pipeline_status` 为 `healthy`、`degraded_ingest`、`degraded_llm` 或 `simulation`。调用方必须展示非健康提示。低分或零分仅表示已收录事件的模型信号弱，**不代表检测合格或购买安全**。`peak_7d_score` 包含今天至 D+7；`trend_7d` 对比 D+7 与今天，相差至少 5 分才标记升降。分值达到 10 的当日、未来和部分历史拐点带归因；`propagation_by_food` 区分同一事件在不同食材上的路径。只把 `explicit_destination` 解读为报道提及目的地，中转节点和时间始终是估算。展示新闻标题、摘要时使用纯文本，不渲染为 HTML。
 
-`.state/` 下 `events_active.json` 保存聚合事件，`url_seen.json` 保存规范化链接摘要及到期日，`run_meta.json` 保存成功时间、失败数及预算，`pending.json` 保存中断的候选新闻（最多 600 条，下一轮重新预筛，超过 72 小时不再送审）。仅空目录视为冷启动，损坏的状态会阻止覆盖发布。事件满 60 天后，仅在当前所有城市所有品类的单事件贡献都低于 1 分时移除。
+`.state/` 下 `events_active.json` 保存聚合事件，`url_seen.json` 保存规范化链接摘要及到期日，`run_meta.json` 保存成功时间、失败数及预算，`pending.json` 保存中断的候选新闻（最多 600 条，下一轮重新预筛，超过 72 小时不再送审）。仅空目录视为冷启动，损坏的状态会阻止覆盖发布。事件满 60 天后，仅在当前所有城市所有食材的单事件贡献都低于 1 分时移除。
 
 `data_ref/manual_overrides.yaml` 支持 `suppress_event_ids` 和 `add_events`。后者每项采用 `contracts/event.py` 的 `Report`：按 `harbin.json` 的事件字段去掉 `is_valid_food_safety_alert`、`event_type`、`reject_reason`，补上 `media_sources: [{media: 媒体名, published_at: 'YYYY-MM-DD', url: https://...}]`。人工数据需填写正确的省、市、区划码；线上抽取会按省市名纠正代码。补录后会进快照，撤下请使用事件 ID 屏蔽。被屏蔽的 ID 不等于永久屏蔽所有后续不同标题的报道。
 

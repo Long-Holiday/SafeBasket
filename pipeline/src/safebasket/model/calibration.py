@@ -14,15 +14,15 @@ from safebasket.contracts.calibration import (
     BaselinePosterior,
     BetaCalibratorParams,
     CalibrationArtifact,
-    CategoryCalibration,
     EdgeCalibration,
     EvaluationMetrics,
     InspectionRecord,
     LogisticsFlowRecord,
     SeasonalHarmonic,
+    StorageCalibration,
 )
 from safebasket.contracts.event import ActiveEvent, resonance_scale
-from safebasket.contracts.reference import FOODS, Adcode, City, Edge, Food, Parameters
+from safebasket.contracts.reference import STORAGES, Adcode, City, Edge, Parameters, Storage
 
 from .graph_diffusion import Network
 from .impulse_curve import _Q_NODES, _Q_WEIGHTS
@@ -81,22 +81,22 @@ def _fit_concentration(ns: Vector, ks: Vector, priors: Vector, default: float = 
 def fit_empirical_bayes(
     inspections: list[InspectionRecord], cities: dict[str, City]
 ) -> dict[
-    Food,
+    Storage,
     tuple[float, float, float, dict[str, BaselinePosterior], dict[Adcode, BaselinePosterior]],
 ]:
-    by_food: dict[Food, list[InspectionRecord]] = defaultdict(list)
+    by_storage: dict[Storage, list[InspectionRecord]] = defaultdict(list)
     for rec in inspections:
         if rec.adcode in cities:
-            by_food[rec.food_category].append(rec)
+            by_storage[rec.storage].append(rec)
 
     result: dict[
-        Food,
+        Storage,
         tuple[float, float, float, dict[str, BaselinePosterior], dict[Adcode, BaselinePosterior]],
     ] = {}
-    for food in FOODS:
-        recs = by_food[food]
+    for storage in STORAGES:
+        recs = by_storage[storage]
         if not recs:
-            result[food] = (0.02, 50.0, 50.0, {}, {})
+            result[storage] = (0.02, 50.0, 50.0, {}, {})
             continue
         prov_n: dict[str, int] = defaultdict(int)
         prov_k: dict[str, int] = defaultdict(int)
@@ -137,7 +137,7 @@ def fit_empirical_bayes(
             beta = max(1e-4, (1.0 - p0) * kappa_prov + (city_n[c] - city_k[c]))
             city_posts[c] = BaselinePosterior(alpha=alpha, beta=beta)
 
-        result[food] = (p_nat, kappa_nat, kappa_prov, prov_posts, city_posts)
+        result[storage] = (p_nat, kappa_nat, kappa_prov, prov_posts, city_posts)
     return result
 
 
@@ -192,7 +192,7 @@ def _weighted_kl(
 
 
 def _prior_flow_matrix(
-    food: Food,
+    storage: Storage,
     cities: dict[str, City],
     edges: list[Edge],
     params: Parameters,
@@ -204,7 +204,7 @@ def _prior_flow_matrix(
     codes = base_net.codes
     index = base_net.index
     n = len(codes)
-    radius = params.categories[food].cold_chain_radius_km * radius_scale
+    radius = params.storages[storage].cold_chain_radius_km * radius_scale
     o_exp = params.flow_origin_exp
     d_exp = params.flow_dest_exp
     hub_boost = params.hub_capacity_boost
@@ -241,15 +241,17 @@ def calibrate_logistics(
     edges: list[Edge],
     params: Parameters,
 ) -> tuple[
-    dict[Food, tuple[float, float, float]], list[EdgeCalibration], dict[Food, dict[str, float]]
+    dict[Storage, tuple[float, float, float]],
+    list[EdgeCalibration],
+    dict[Storage, dict[str, float]],
 ]:
-    agg_vol: dict[tuple[Food, str, str], float] = defaultdict(float)
-    agg_days_num: dict[tuple[Food, str, str], float] = defaultdict(float)
-    agg_days_den: dict[tuple[Food, str, str], float] = defaultdict(float)
+    agg_vol: dict[tuple[Storage, str, str], float] = defaultdict(float)
+    agg_days_num: dict[tuple[Storage, str, str], float] = defaultdict(float)
+    agg_days_den: dict[tuple[Storage, str, str], float] = defaultdict(float)
     for rec in logistics:
         if rec.origin_adcode not in cities or rec.target_adcode not in cities:
             continue
-        key = (rec.food_category, rec.origin_adcode, rec.target_adcode)
+        key = (rec.storage, rec.origin_adcode, rec.target_adcode)
         agg_vol[key] += rec.volume_tons
         if rec.mean_transit_days is not None:
             agg_days_num[key] += rec.mean_transit_days * rec.volume_tons
@@ -257,34 +259,34 @@ def calibrate_logistics(
 
     edge_cals: list[EdgeCalibration] = []
     for key in sorted(agg_vol):
-        food, src, dst = key
+        storage, src, dst = key
         mean_d = agg_days_num[key] / agg_days_den[key] if agg_days_den[key] > 0 else None
         edge_cals.append(
             EdgeCalibration(
                 source=src,
                 target=dst,
-                food_category=food,
+                storage=storage,
                 observed_tons=agg_vol[key],
                 mean_transit_days=mean_d,
             )
         )
 
     base_net = Network(cities, edges, params)
-    hyper: dict[Food, tuple[float, float, float]] = {}
-    outbound_overrides: dict[Food, dict[str, float]] = {}
+    hyper: dict[Storage, tuple[float, float, float]] = {}
+    outbound_overrides: dict[Storage, dict[str, float]] = {}
     mix_grid = (0.0, 0.25, 0.5, 0.75, 1.0)
     radius_grid = (0.5, 0.75, 1.0, 1.35, 1.8)
     prior_grid = (50.0, 200.0, 500.0, 2000.0)
 
-    for food in FOODS:
-        obs_pairs = {(src, dst): vol for (f, src, dst), vol in agg_vol.items() if f == food}
+    for storage in STORAGES:
+        obs_pairs = {(src, dst): vol for (f, src, dst), vol in agg_vol.items() if f == storage}
         if not obs_pairs:
-            hyper[food] = (params.flow_radiation_mix, 1.0, 500.0)
+            hyper[storage] = (params.flow_radiation_mix, 1.0, 500.0)
             continue
 
         overrides = _estimate_outbound(obs_pairs, cities)
         if overrides:
-            outbound_overrides[food] = overrides
+            outbound_overrides[storage] = overrides
 
         obs_by_origin: dict[int, list[tuple[int, float]]] = defaultdict(list)
         for (src, dst), vol in obs_pairs.items():
@@ -312,14 +314,14 @@ def calibrate_logistics(
                         }
                         fold_out = _estimate_outbound(train_pairs, cities)
                         mat = _prior_flow_matrix(
-                            food, cities, edges, params, fold_out, mix, r_scale, base_net
+                            storage, cities, edges, params, fold_out, mix, r_scale, base_net
                         )
                         test_obs = {i: obs_by_origin[i] for i in holdout}
                         fold_kl += _weighted_kl(mat, test_obs)
                     score = fold_kl / len(origin_folds)
                 else:
                     mat = _prior_flow_matrix(
-                        food, cities, edges, params, overrides, mix, r_scale, base_net
+                        storage, cities, edges, params, overrides, mix, r_scale, base_net
                     )
                     score = _weighted_kl(mat, obs_by_origin)
                 if score < best_score - 1e-9:
@@ -331,7 +333,7 @@ def calibrate_logistics(
         sorted_edges = sorted(obs_pairs.items())
         if len(sorted_edges) >= 4:
             best_mat = _prior_flow_matrix(
-                food, cities, edges, params, overrides, best_mix, best_radius, base_net
+                storage, cities, edges, params, overrides, best_mix, best_radius, base_net
             )
             e_folds = min(3, len(sorted_edges))
             edge_splits = [
@@ -355,7 +357,7 @@ def calibrate_logistics(
                     best_p_score = avg_kl
                     best_prior_tons = p_tons
 
-        hyper[food] = (best_mix, best_radius, best_prior_tons)
+        hyper[storage] = (best_mix, best_radius, best_prior_tons)
     return hyper, edge_cals, outbound_overrides
 
 
@@ -535,12 +537,12 @@ class _EventTerm:
 
 def _prepare_terms(
     records: list[InspectionRecord],
-    food: Food,
+    storage: Storage,
     events: list[ActiveEvent],
     network: Network,
     params: Parameters,
 ) -> list[list[_EventTerm]]:
-    cfg = params.categories[food]
+    cfg = params.storages[storage]
     by_date: dict[date, list[ActiveEvent]] = defaultdict(list)
     spread_cache: dict[str, dict[str, tuple[float, float, float]]] = {}
     unique_dates = sorted({r.inspection_date for r in records})
@@ -551,11 +553,11 @@ def _prepare_terms(
     for rec in records:
         rec_terms: list[_EventTerm] = []
         for event in by_date[rec.inspection_date]:
-            if event.confirmed_no_distribution or food not in event.food_categories:
+            if event.confirmed_no_distribution or storage not in event.storages:
                 continue
             key = event.event_id
             if key not in spread_cache:
-                spread = network.spread_with_variance(event, food)
+                spread = network.spread_with_variance(event, storage)
                 spread_cache[key] = {
                     code: (
                         item.propagation.transfer_weight,
@@ -633,7 +635,7 @@ def _raw_hazards_for_records(
     return out
 
 
-def _category_raw_probs(
+def _storage_raw_probs(
     records: list[InspectionRecord],
     base_means: Vector,
     h_raw: Vector,
@@ -652,21 +654,21 @@ def _category_raw_probs(
     return np.asarray(-np.expm1(-(h0 + h_scaled)), dtype=np.float64)
 
 
-def _fit_single_category(
+def _fit_single_storage(
     recs: list[InspectionRecord],
-    food: Food,
-    base_cat: CategoryCalibration,
+    storage: Storage,
+    base_fit: StorageCalibration,
     events: list[ActiveEvent],
     network: Network,
     params: Parameters,
-) -> CategoryCalibration:
+) -> StorageCalibration:
     samples = np.array([r.sample_count for r in recs], dtype=np.float64)
     fails = np.array([r.fail_count for r in recs], dtype=np.float64)
     total_n = float(samples.sum())
     base_means = np.array(
-        [lookup_baseline(r.adcode, base_cat).mean for r in recs], dtype=np.float64
+        [lookup_baseline(r.adcode, base_fit).mean for r in recs], dtype=np.float64
     )
-    terms_by_rec = _prepare_terms(recs, food, events, network, params)
+    terms_by_rec = _prepare_terms(recs, storage, events, network, params)
     hazard_cache: dict[tuple[float, float], Vector] = {}
 
     def get_h(sh: float, sz: float) -> Vector:
@@ -677,7 +679,7 @@ def _fit_single_category(
 
     def nll_with_h(h_raw: Vector, hs: float, hp: float, sin1: float, cos1: float) -> float:
         raw_p = np.clip(
-            _category_raw_probs(recs, base_means, h_raw, hs, hp, sin1, cos1),
+            _storage_raw_probs(recs, base_means, h_raw, hs, hp, sin1, cos1),
             1e-6,
             1.0 - 1e-6,
         )
@@ -735,23 +737,23 @@ def _fit_single_category(
         sin1, cos1 = float(res_s.x[0]), float(res_s.x[1])
         h_final = h_default
 
-    raw_probs = _category_raw_probs(recs, base_means, h_final, h_scale, h_power, sin1, cos1)
+    raw_probs = _storage_raw_probs(recs, base_means, h_final, h_scale, h_power, sin1, cos1)
     beta_map = fit_beta_calibration(raw_probs, samples, fails)
-    return CategoryCalibration(
-        national_rate=base_cat.national_rate,
-        province_strength=base_cat.province_strength,
-        city_strength=base_cat.city_strength,
+    return StorageCalibration(
+        national_rate=base_fit.national_rate,
+        province_strength=base_fit.province_strength,
+        city_strength=base_fit.city_strength,
         event_hazard_scale=h_scale,
         event_hazard_power=h_power,
-        radius_scale=base_cat.radius_scale,
+        radius_scale=base_fit.radius_scale,
         shelf_scale=shelf_scale,
         seizure_scale=seizure_scale,
-        flow_radiation_mix=base_cat.flow_radiation_mix,
-        logistics_prior_tons=base_cat.logistics_prior_tons,
+        flow_radiation_mix=base_fit.flow_radiation_mix,
+        logistics_prior_tons=base_fit.logistics_prior_tons,
         seasonal=SeasonalHarmonic(sin1=sin1, cos1=cos1),
         beta_map=beta_map,
-        province_baselines=base_cat.province_baselines,
-        city_baselines=base_cat.city_baselines,
+        province_baselines=base_fit.province_baselines,
+        city_baselines=base_fit.city_baselines,
     )
 
 
@@ -772,16 +774,16 @@ def fit_calibration(
     if logistics:
         log_hyper, edge_cals, out_overrides = calibrate_logistics(logistics, cities, edges, params)
     else:
-        log_hyper = {f: (params.flow_radiation_mix, 1.0, 500.0) for f in FOODS}
+        log_hyper = {f: (params.flow_radiation_mix, 1.0, 500.0) for f in STORAGES}
         edge_cals = []
         out_overrides = {}
 
     eb = fit_empirical_bayes(inspections, cities)
-    prelim_cats: dict[Food, CategoryCalibration] = {}
-    for food in FOODS:
-        p_nat, k_nat, k_prov, p_posts, c_posts = eb[food]
-        mix, r_scale, p_tons = log_hyper[food]
-        prelim_cats[food] = CategoryCalibration(
+    prelim_fits: dict[Storage, StorageCalibration] = {}
+    for storage in STORAGES:
+        p_nat, k_nat, k_prov, p_posts, c_posts = eb[storage]
+        mix, r_scale, p_tons = log_hyper[storage]
+        prelim_fits[storage] = StorageCalibration(
             national_rate=p_nat,
             province_strength=k_nat,
             city_strength=k_prov,
@@ -794,26 +796,26 @@ def fit_calibration(
     prelim_art = CalibrationArtifact(
         fitted_at=fit_date,
         data_source_note=data_source_note,
-        categories=prelim_cats,
+        storages=prelim_fits,
         logistics_edges=edge_cals,
         outbound_overrides=out_overrides,
     )
     network = Network(cities, edges, params, prelim_art)
 
-    final_cats: dict[Food, CategoryCalibration] = {}
-    for food in FOODS:
-        base_cat = prelim_cats[food]
-        recs = [r for r in inspections if r.food_category == food and r.adcode in cities]
-        final_cats[food] = (
-            _fit_single_category(recs, food, base_cat, events, network, params)
+    final_fits: dict[Storage, StorageCalibration] = {}
+    for storage in STORAGES:
+        base_fit = prelim_fits[storage]
+        recs = [r for r in inspections if r.storage == storage and r.adcode in cities]
+        final_fits[storage] = (
+            _fit_single_storage(recs, storage, base_fit, events, network, params)
             if recs
-            else base_cat
+            else base_fit
         )
 
     return CalibrationArtifact(
         fitted_at=fit_date,
         data_source_note=data_source_note,
-        categories=final_cats,
+        storages=final_fits,
         logistics_edges=edge_cals,
         outbound_overrides=out_overrides,
     )
@@ -830,29 +832,29 @@ def _predict_inspections(
 ) -> Vector:
     net = Network(cities, edges, params, cal) if use_events else None
     preds = np.zeros(len(records), dtype=np.float64)
-    by_food: dict[Food, list[int]] = defaultdict(list)
+    by_storage: dict[Storage, list[int]] = defaultdict(list)
     for idx, r in enumerate(records):
-        by_food[r.food_category].append(idx)
+        by_storage[r.storage].append(idx)
 
-    for food, idxs in by_food.items():
-        cat_cal = cal.categories[food]
+    for storage, idxs in by_storage.items():
+        fitted = cal.storages[storage]
         sub_recs = [records[i] for i in idxs]
         base_means = np.array(
-            [lookup_baseline(r.adcode, cat_cal).mean for r in sub_recs], dtype=np.float64
+            [lookup_baseline(r.adcode, fitted).mean for r in sub_recs], dtype=np.float64
         )
         if use_events and net is not None:
-            terms = _prepare_terms(sub_recs, food, events, net, params)
-            h_raw = _raw_hazards_for_records(terms, cat_cal.shelf_scale, cat_cal.seizure_scale)
-            raw_p = _category_raw_probs(
+            terms = _prepare_terms(sub_recs, storage, events, net, params)
+            h_raw = _raw_hazards_for_records(terms, fitted.shelf_scale, fitted.seizure_scale)
+            raw_p = _storage_raw_probs(
                 sub_recs,
                 base_means,
                 h_raw,
-                cat_cal.event_hazard_scale,
-                cat_cal.event_hazard_power,
-                cat_cal.seasonal.sin1,
-                cat_cal.seasonal.cos1,
+                fitted.event_hazard_scale,
+                fitted.event_hazard_power,
+                fitted.seasonal.sin1,
+                fitted.seasonal.cos1,
             )
-            cal_p = beta_calibrate(raw_p, cat_cal.beta_map)
+            cal_p = beta_calibrate(raw_p, fitted.beta_map)
         else:
             cal_p = base_means
         for pos, orig_i in enumerate(idxs):
@@ -869,26 +871,26 @@ def _predict_uncalibrated_physics(
     params: Parameters,
 ) -> Vector:
     net = Network(cities, edges, params)
-    by_food: dict[Food, list[int]] = defaultdict(list)
+    by_storage: dict[Storage, list[int]] = defaultdict(list)
     for idx, r in enumerate(records):
-        by_food[r.food_category].append(idx)
+        by_storage[r.storage].append(idx)
 
-    nat_rates: dict[Food, float] = {}
-    for food in FOODS:
-        sub = [r for r in train_insp if r.food_category == food]
+    nat_rates: dict[Storage, float] = {}
+    for storage in STORAGES:
+        sub = [r for r in train_insp if r.storage == storage]
         if sub:
             tot_n = sum(r.sample_count for r in sub)
             tot_k = sum(r.fail_count for r in sub)
-            nat_rates[food] = float(np.clip((tot_k + 0.5) / (tot_n + 1.0), 1e-4, 0.99))
+            nat_rates[storage] = float(np.clip((tot_k + 0.5) / (tot_n + 1.0), 1e-4, 0.99))
         else:
-            nat_rates[food] = 0.02
+            nat_rates[storage] = 0.02
 
     preds = np.zeros(len(records), dtype=np.float64)
-    for food, idxs in by_food.items():
+    for storage, idxs in by_storage.items():
         sub_recs = [records[i] for i in idxs]
-        terms = _prepare_terms(sub_recs, food, events, net, params)
+        terms = _prepare_terms(sub_recs, storage, events, net, params)
         h_raw = _raw_hazards_for_records(terms, 1.0, 1.0)
-        h0 = -math.log1p(-nat_rates[food])
+        h0 = -math.log1p(-nat_rates[storage])
         raw_p = -np.expm1(-(h0 + h_raw))
         for pos, orig_i in enumerate(idxs):
             preds[orig_i] = float(raw_p[pos])

@@ -11,10 +11,10 @@ from safebasket.contracts.calibration import (
     BaselinePosterior,
     BetaCalibratorParams,
     CalibrationArtifact,
-    CategoryCalibration,
     SeasonalHarmonic,
+    StorageCalibration,
 )
-from safebasket.contracts.event import ActiveEvent
+from safebasket.contracts.event import ActiveEvent, catalogue
 from safebasket.contracts.output import (
     TODAY,
     Contribution,
@@ -23,7 +23,7 @@ from safebasket.contracts.output import (
     Series,
     Trace,
 )
-from safebasket.contracts.reference import FOODS, City, Edge, Food, Parameters
+from safebasket.contracts.reference import City, Edge, Parameters, Storage
 
 from .graph_diffusion import Network
 from .impulse_curve import Vector, impulse
@@ -82,36 +82,36 @@ def explain(impact: Impact, day: int, share: int) -> Contribution:
     )
 
 
-def trace(impact: Impact, food: Food) -> Trace:
+def trace(impact: Impact, food: str) -> Trace:
     return Trace(
         **dict(EventBrief.of(impact.event)),
         propagation=impact.propagation,
-        propagation_by_category={food: impact.propagation},
+        propagation_by_food={food: impact.propagation},
     )
 
 
-def lookup_baseline(adcode: str, cat_cal: CategoryCalibration) -> BaselinePosterior:
-    post = cat_cal.city_baselines.get(adcode) or cat_cal.province_baselines.get(adcode[:2])
+def lookup_baseline(adcode: str, fitted: StorageCalibration) -> BaselinePosterior:
+    post = fitted.city_baselines.get(adcode) or fitted.province_baselines.get(adcode[:2])
     if post is not None:
         return post
-    rate = min(0.99, max(1e-4, cat_cal.national_rate))
-    strength = cat_cal.province_strength
+    rate = min(0.99, max(1e-4, fitted.national_rate))
+    strength = fitted.province_strength
     return BaselinePosterior(alpha=rate * strength, beta=(1.0 - rate) * strength)
 
 
 def _calibrate_series(
-    adcode: str, today: date, event_hazard_today: float, cat_cal: CategoryCalibration
+    adcode: str, today: date, event_hazard_today: float, fitted: StorageCalibration
 ) -> tuple[float, float, tuple[float, float], float]:
-    post = lookup_baseline(adcode, cat_cal)
-    s_fac = seasonal_factor(today, cat_cal.seasonal)
+    post = lookup_baseline(adcode, fitted)
+    s_fac = seasonal_factor(today, fitted.seasonal)
 
     def combine(base_prob: float) -> float:
         adj = min(0.99, max(1e-6, base_prob * s_fac))
         h0 = -math.log1p(-adj)
-        return float(beta_calibrate(-math.expm1(-(h0 + event_hazard_today)), cat_cal.beta_map))
+        return float(beta_calibrate(-math.expm1(-(h0 + event_hazard_today)), fitted.beta_map))
 
     base_adj = min(0.99, max(1e-6, post.mean * s_fac))
-    baseline_prob = float(beta_calibrate(base_adj, cat_cal.beta_map))
+    baseline_prob = float(beta_calibrate(base_adj, fitted.beta_map))
     cal_prob = combine(post.mean)
     lo_base = float(betaincinv(post.alpha, post.beta, 0.05))
     hi_base = float(betaincinv(post.alpha, post.beta, 0.95))
@@ -128,20 +128,19 @@ def _calibrate_series(
 
 def series_for(
     impacts: list[Impact],
-    food: Food,
-    label: str,
+    food: str,
     traces: dict[str, Trace],
     adcode: str | None = None,
     today: date | None = None,
-    cat_cal: CategoryCalibration | None = None,
+    fitted: StorageCalibration | None = None,
 ) -> Series:
     values = np.asarray([i.values for i in impacts], dtype=np.float64).reshape(-1, 29)
     raw, shares = fuse(values)
     scaled_hazard_today = 0.0
-    if cat_cal is not None:
+    if fitted is not None:
         h_ev = -np.log1p(-values).sum(axis=0)
-        h_scaled = cat_cal.event_hazard_scale * np.power(
-            np.maximum(0.0, h_ev), cat_cal.event_hazard_power
+        h_scaled = fitted.event_hazard_scale * np.power(
+            np.maximum(0.0, h_ev), fitted.event_hazard_power
         )
         raw = -100 * np.expm1(-h_scaled)
         scaled_hazard_today = float(h_scaled[TODAY])
@@ -159,7 +158,7 @@ def series_for(
             event_id = impact.event.event_id
             if event_id not in traces:
                 traces[event_id] = trace(impact, food)
-            traces[event_id].propagation_by_category[food] = impact.propagation
+            traces[event_id].propagation_by_food[food] = impact.propagation
             breakdown.append(explain(impact, i, share))
         points[i] = sorted(breakdown, key=lambda p: -p.share_pct)
     delta = scores[TODAY + 7] - scores[TODAY]
@@ -167,12 +166,11 @@ def series_for(
     baseline_fail_prob: float | None = None
     fail_prob_ci90: tuple[float, float] | None = None
     risk_ratio: float | None = None
-    if cat_cal is not None and adcode is not None and today is not None:
+    if fitted is not None and adcode is not None and today is not None:
         calibrated_fail_prob, baseline_fail_prob, fail_prob_ci90, risk_ratio = _calibrate_series(
-            adcode, today, scaled_hazard_today, cat_cal
+            adcode, today, scaled_hazard_today, fitted
         )
     return Series(
-        label=label,
         today_score=scores[TODAY],
         scores=scores,
         trend_7d="rising" if delta >= 5 else "falling" if delta <= -5 else "stable",
@@ -197,50 +195,58 @@ class Forecast:
         self.today = today
         self.calibration = calibration
 
-    def impacts(self, event: ActiveEvent) -> Iterator[tuple[str, Food, Impact]]:
+    def impacts(self, event: ActiveEvent) -> Iterator[tuple[str, Storage, Impact]]:
         if event.confirmed_no_distribution:
             return
-        for food in event.food_categories:
-            spread = self.network.spread_with_variance(event, food)
+        for storage in sorted(event.storages):
+            spread = self.network.spread_with_variance(event, storage)
             routes = [item.propagation for item in spread.values()]
             variances = [item.transit_variance for item in spread.values()]
-            cat_cal = self.calibration.categories[food] if self.calibration else None
+            fitted = self.calibration.storages[storage] if self.calibration else None
             values = impulse(
                 event,
-                food,
+                storage,
                 routes,
                 self.network.params,
                 self.today,
                 transit_variances=variances,
-                shelf_scale=cat_cal.shelf_scale if cat_cal else 1.0,
-                seizure_scale=cat_cal.seizure_scale if cat_cal else 1.0,
+                shelf_scale=fitted.shelf_scale if fitted else 1.0,
+                seizure_scale=fitted.seizure_scale if fitted else 1.0,
             )
             for (code, item), row in zip(spread.items(), values, strict=True):
-                yield code, food, Impact(event, item.propagation, row)
+                yield code, storage, Impact(event, item.propagation, row)
 
     def significant_today(self, event: ActiveEvent) -> bool:
         return any(i.values[TODAY] >= 0.01 for _, _, i in self.impacts(event))
 
     def compute(
         self, events: list[ActiveEvent]
-    ) -> Iterator[tuple[City, dict[Food, Series], dict[str, Trace]]]:
-        impacts: dict[tuple[str, Food], list[Impact]] = defaultdict(list)
-        for event in sorted(events, key=lambda e: e.event_id):
-            for code, food, impact in self.impacts(event):
+    ) -> Iterator[tuple[City, dict[str, Series], dict[str, Trace]]]:
+        ordered = sorted(events, key=lambda e: e.event_id)
+        storages = catalogue(ordered)
+        impacts: dict[str, dict[str, list[Impact]]] = defaultdict(lambda: defaultdict(list))
+        for event in ordered:
+            for code, storage, impact in self.impacts(event):
                 if impact.values.max() > 0:
-                    impacts[code, food].append(impact)
+                    for food in event.foods:
+                        if food.storage == storage:
+                            impacts[code][food.name].append(impact)
         for code, city in self.network.cities.items():
             traces: dict[str, Trace] = {}
             series = {
                 food: series_for(
-                    impacts[code, food],
+                    items,
                     food,
-                    self.network.params.categories[food].label,
                     traces,
                     adcode=code,
                     today=self.today,
-                    cat_cal=self.calibration.categories[food] if self.calibration else None,
+                    fitted=self.calibration.storages[storages[food]] if self.calibration else None,
                 )
-                for food in FOODS
+                for food, items in impacts[code].items()
             }
-            yield city, series, traces
+            visible = {food: curve for food, curve in series.items() if any(curve.scores)}
+            ranked = sorted(
+                visible.items(),
+                key=lambda item: (-item[1].today_score, -max(item[1].scores), item[0]),
+            )
+            yield city, dict(ranked), traces

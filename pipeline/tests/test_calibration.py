@@ -11,7 +11,7 @@ from safebasket.contracts.calibration import (
     InspectionRecord,
     LogisticsFlowRecord,
 )
-from safebasket.contracts.event import ActiveEvent, Report, Source
+from safebasket.contracts.event import ActiveEvent, Food, Report, Source
 from safebasket.contracts.output import CityRiskPayload, MetaPayload
 from safebasket.model.calibration import (
     _prior_flow_matrix,
@@ -98,33 +98,33 @@ def test_empirical_bayes_shrinks_small_samples_more_than_large_samples(refs):
         InspectionRecord(
             inspection_date=d,
             adcode="230100",
-            food_category="frozen_pork",
+            storage="frozen",
             sample_count=2000,
             fail_count=100,
         ),
         InspectionRecord(
             inspection_date=d,
             adcode="230200",
-            food_category="frozen_pork",
+            storage="frozen",
             sample_count=5,
             fail_count=2,
         ),
         InspectionRecord(
             inspection_date=d,
             adcode="110000",
-            food_category="frozen_pork",
+            storage="frozen",
             sample_count=1000,
             fail_count=10,
         ),
         InspectionRecord(
             inspection_date=d,
             adcode="310000",
-            food_category="frozen_pork",
+            storage="frozen",
             sample_count=1000,
             fail_count=15,
         ),
     ]
-    p_nat, _, _, prov_posts, city_posts = fit_empirical_bayes(inspections, cities)["frozen_pork"]
+    p_nat, _, _, prov_posts, city_posts = fit_empirical_bayes(inspections, cities)["frozen"]
     big_post = city_posts["230100"].mean
     small_post = city_posts["230200"].mean
     prov_mean = prov_posts["23"].mean
@@ -141,7 +141,7 @@ def test_logistics_calibration_and_end_to_end_cli(tmp_path, refs, monkeypatch):
 
     base_net = Network(cities, edges, params)
     true_mat = _prior_flow_matrix(
-        "frozen_pork", cities, edges, params, {"23": 1.5, "41": 1.4}, 0.75, 1.35, base_net
+        "frozen", cities, edges, params, {"23": 1.5, "41": 1.4}, 0.75, 1.35, base_net
     )
     flows: list[LogisticsFlowRecord] = []
     obs_by_origin: dict[int, list[tuple[int, float]]] = {}
@@ -154,7 +154,7 @@ def test_logistics_calibration_and_end_to_end_cli(tmp_path, refs, monkeypatch):
                     LogisticsFlowRecord(
                         origin_adcode=e.source,
                         target_adcode=e.target,
-                        food_category="frozen_pork",
+                        storage="frozen",
                         volume_tons=round(vol, 2),
                         mean_transit_days=e.days,
                     )
@@ -162,18 +162,18 @@ def test_logistics_calibration_and_end_to_end_cli(tmp_path, refs, monkeypatch):
                 obs_by_origin.setdefault(i, []).append((j, vol))
 
     hyper, _, out_over = calibrate_logistics(flows, cities, edges, params)
-    mix, r_scale, _ = hyper["frozen_pork"]
+    mix, r_scale, _ = hyper["frozen"]
     kl_before = _weighted_kl(
-        _prior_flow_matrix("frozen_pork", cities, edges, params, {}, 0.0, 1.0, base_net),
+        _prior_flow_matrix("frozen", cities, edges, params, {}, 0.0, 1.0, base_net),
         obs_by_origin,
     )
     kl_after = _weighted_kl(
         _prior_flow_matrix(
-            "frozen_pork",
+            "frozen",
             cities,
             edges,
             params,
-            out_over.get("frozen_pork", {}),
+            out_over.get("frozen", {}),
             mix,
             r_scale,
             base_net,
@@ -191,8 +191,7 @@ def test_logistics_calibration_and_end_to_end_cli(tmp_path, refs, monkeypatch):
             incident_date=inc,
             exposure_or_seizure_date=inc + timedelta(days=3),
             is_seized_or_recalled=True,
-            food_categories=["frozen_pork"],
-            specific_foods=["冻猪肉"],
+            foods=[Food(name="冻猪肉", mention="冻猪肉", storage="frozen")],
             hazard_type="pathogen",
             hazard_severity=5,
             supply_chain_level="L3",
@@ -221,7 +220,7 @@ def test_logistics_calibration_and_end_to_end_cli(tmp_path, refs, monkeypatch):
                 InspectionRecord(
                     inspection_date=day,
                     adcode=code,
-                    food_category="frozen_pork",
+                    storage="frozen",
                     sample_count=40,
                     fail_count=int(rng.binomial(40, p)),
                 )
@@ -279,7 +278,7 @@ def test_logistics_calibration_and_end_to_end_cli(tmp_path, refs, monkeypatch):
     )
     assert art_path.exists()
     direct_cal = fit_calibration(events, inspections, cities, edges, params, flows)
-    assert direct_cal.categories["frozen_pork"].event_hazard_scale > 0
+    assert direct_cal.storages["frozen"].event_hazard_scale > 0
 
     out_dir = tmp_path / "out"
     state_dir = tmp_path / "state"
@@ -301,7 +300,7 @@ def test_logistics_calibration_and_end_to_end_cli(tmp_path, refs, monkeypatch):
     )
     assert meta.calibration_status == "calibrated"
     harbin = CityRiskPayload.model_validate_json((out_dir / "cities/230100.json").read_bytes())
-    sf = harbin.series["frozen_pork"]
+    sf = harbin.series["冻猪肉"]
     assert sf.calibrated_fail_prob is not None and sf.fail_prob_ci90 is not None
     assert sf.fail_prob_ci90[0] <= sf.fail_prob_ci90[1]
     assert sf.risk_ratio is not None and sf.risk_ratio > 1.0

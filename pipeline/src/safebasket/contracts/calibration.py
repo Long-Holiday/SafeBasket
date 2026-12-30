@@ -3,13 +3,13 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, PositiveFloat, PositiveInt, model_validator
 
-from .reference import FOODS, Adcode, Contract, Food, Text, Unit
+from .reference import STORAGES, Adcode, Contract, Storage, Text, Unit
 
 
 class InspectionRecord(Contract):
     inspection_date: date
     adcode: Adcode
-    food_category: Food
+    storage: Storage
     sample_count: PositiveInt
     fail_count: int = Field(ge=0)
     source: Text | None = None
@@ -24,7 +24,7 @@ class InspectionRecord(Contract):
 class LogisticsFlowRecord(Contract):
     origin_adcode: Adcode
     target_adcode: Adcode
-    food_category: Food
+    storage: Storage
     volume_tons: PositiveFloat
     mean_transit_days: PositiveFloat | None = None
 
@@ -55,7 +55,7 @@ class BaselinePosterior(Contract):
         return self.alpha / (self.alpha + self.beta)
 
 
-class CategoryCalibration(Contract):
+class StorageCalibration(Contract):
     national_rate: Unit
     province_strength: PositiveFloat
     city_strength: PositiveFloat
@@ -75,7 +75,7 @@ class CategoryCalibration(Contract):
 class EdgeCalibration(Contract):
     source: Adcode
     target: Adcode
-    food_category: Food
+    storage: Storage
     observed_tons: PositiveFloat
     mean_transit_days: PositiveFloat | None = None
 
@@ -100,15 +100,15 @@ class CalibrationArtifact(Contract):
     schema_version: Literal["1.0"] = "1.0"
     fitted_at: date
     data_source_note: Text
-    categories: dict[Food, CategoryCalibration]
+    storages: dict[Storage, StorageCalibration]
     logistics_edges: list[EdgeCalibration] = Field(default_factory=list)
-    outbound_overrides: dict[Food, dict[str, Annotated[float, Field(ge=0.5, le=1.6)]]] = Field(
+    outbound_overrides: dict[Storage, dict[str, Annotated[float, Field(ge=0.5, le=1.6)]]] = Field(
         default_factory=dict
     )
     validation_summary: dict[str, EvaluationMetrics] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def complete(self) -> Self:
-        if set(self.categories) != set(FOODS):
-            raise ValueError("Incomplete food calibration table")
+        if set(self.storages) != set(STORAGES):
+            raise ValueError("Incomplete storage calibration table")
         return self

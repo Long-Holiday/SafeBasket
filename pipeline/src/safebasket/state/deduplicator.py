@@ -22,20 +22,13 @@ def similarity(a: Report, b: Report) -> float:
     if (
         a.origin_location.adcode != b.origin_location.adcode
         or a.hazard_type != b.hazard_type
-        or a.food_categories[0] != b.food_categories[0]
+        or not any(x in y or y in x for x in a.food_names for y in b.food_names)
         or abs((a.incident_date - b.incident_date).days) > 7
         or (a.batch_id and b.batch_id and a.batch_id != b.batch_id)
     ):
         return 0
     if {s.key for s in a.media_sources} & {s.key for s in b.media_sources}:
         return 2
-    if (
-        a.food_categories[0] in ("leafy_veg", "storable_produce", "aquatic")
-        and a.specific_foods
-        and b.specific_foods
-        and not any(x in y or y in x for x in a.specific_foods for y in b.specific_foods)
-    ):
-        return 0
     x, y = tokens(a.title_concise), tokens(b.title_concise)
     ratio = token_set_ratio(" ".join(sorted(x)), " ".join(sorted(y))) / 100
     x = x | tokens(a.plain_summary_for_elderly)
@@ -47,7 +40,7 @@ def similarity(a: Report, b: Report) -> float:
 def activate(r: Report, previous: ActiveEvent | None = None) -> ActiveEvent:
     origin = r.origin_location.adcode
     identity = "|".join(
-        (origin, str(r.incident_date), r.food_categories[0], r.hazard_type, r.title_concise)
+        (origin, str(r.incident_date), r.food_names[0], r.hazard_type, r.title_concise)
     )
     if r.batch_id:
         identity += "|" + r.batch_id
@@ -90,8 +83,7 @@ def activate(r: Report, previous: ActiveEvent | None = None) -> ActiveEvent:
             "confirmed_no_distribution": all(x.confirmed_no_distribution for x in reports),
             "batch_id": r.batch_id or (previous.batch_id if previous else None),
             "explicit_destinations": [destinations[k] for k in sorted(destinations)],
-            "food_categories": list(dict.fromkeys(f for x in reports for f in x.food_categories)),
-            "specific_foods": sorted({f for x in reports for f in x.specific_foods}),
+            "foods": [food for x in reports for food in x.foods],
             "hazard_severity": max(x.hazard_severity for x in reports),
             "supply_chain_level": "L2" if destinations and level == "L1" else level,
         }
@@ -111,7 +103,7 @@ def aggregate(
         previous = match if match and similarity(match, report) > 0 else None
         event = activate(report, previous)
         if previous is None and event.event_id in indexed:
-            identity = "|".join([event.event_id, *event.specific_foods])
+            identity = "|".join([event.event_id, *event.food_names])
             event.event_id = (
                 event.event_id[:-12] + hashlib.sha256(identity.encode()).hexdigest()[:12]
             )

@@ -12,7 +12,7 @@ from .evidence import timeline
 
 
 class Rules(Contract):
-    queries: dict[str, str] = Field(min_length=6, max_length=6)
+    queries: dict[str, str] = Field(min_length=1)
     noise: str
     foreign: str
     domestic: str

@@ -1,13 +1,12 @@
-import { type CityRisk, type Food, TODAY, type Trace } from "@/shared/contract/risk";
-import { FOOD_NAMES } from "@/shared/contract/wording";
+import { type CityRisk, type Series, TODAY, type Trace } from "@/shared/contract/risk";
 import { nickname } from "@/shared/geo/cities";
 import { monthDay } from "@/shared/lib/date";
 import { EventFacts } from "@/shared/ui/EventFacts";
 import styles from "./Causes.module.css";
 
-function Route({ trace, food }: { trace: Trace; food: Food }) {
+function Route({ trace, food }: { trace: Trace; food: string }) {
   const { relation, path_cities, estimated_transit_days } =
-    trace.propagation_by_category[food] ?? trace.propagation;
+    trace.propagation_by_food[food] ?? trace.propagation;
   if (relation === "local") return <p className={styles.basis}>事件就发生在本地。</p>;
   return (
     <div>
@@ -28,24 +27,28 @@ function Route({ trace, food }: { trace: Trace; food: Food }) {
   );
 }
 
-export function Causes({ risk, food, day }: { risk: CityRisk; food: Food; day: number }) {
-  const { scores, point_explanations } = risk.series[food];
+interface Props {
+  risk: CityRisk;
+  food: string;
+  series: Series;
+  day: number;
+}
+
+export function Causes({ risk, food, series, day }: Props) {
   const shares = new Map(
-    point_explanations[day]?.map((item) => [item.event_id, item.share_pct] as const),
+    series.point_explanations[day]?.map((item) => [item.event_id, item.share_pct] as const),
   );
   const related = Object.entries(risk.events)
-    .filter(([, trace]) => trace.propagation_by_category[food])
+    .filter(([, trace]) => trace.propagation_by_food[food])
     .sort(([a], [b]) => (shares.get(b) ?? 0) - (shares.get(a) ?? 0));
   const when = day === TODAY ? "今天" : monthDay(risk.dates[day] ?? "");
-  const quiet = scores.every((score) => score === 0);
 
   return (
     <section className={styles.causes} aria-labelledby="causes-title">
       <h2 id="causes-title">为什么是这个分数</h2>
-      {quiet || !related.length ? (
+      {!related.length ? (
         <p>
-          这 29 天里，没有已收录的事件影响本地{FOOD_NAMES[food]}
-          。没有报道不等于检测合格，买菜时照常看产地和检疫标识。
+          已收录的事件对本地{food}影响很小，不逐一列出。没有报道不等于检测合格，买菜时照常看产地和检疫标识。
         </p>
       ) : (
         related.map(([id, trace], index) => (

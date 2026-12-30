@@ -1,7 +1,7 @@
 import hashlib
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import date, timedelta, timezone
 from typing import Annotated, Literal, Protocol, Self, get_args
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -16,9 +16,12 @@ from pydantic import (
     model_validator,
 )
 
-from .reference import Contract, Food, Level, Location, Text, Unit
+from .reference import Contract, Level, Location, Storage, Text, Unit
 
 CST = timezone(timedelta(hours=8))
+BROAD_FOODS = frozenset(
+    "食品 食材 食物 农产品 蔬菜 叶菜 果蔬 水果 肉 肉类 肉制品 水产 水产品 海鲜 冻品 生鲜 熟食 粮油".split()
+)
 
 
 def batch_number(text: str) -> str | None:
@@ -83,13 +86,36 @@ class Article(Contract):
         return f"{self.title}\n{self.body or self.snippet}"
 
 
+def specific(name: str) -> str:
+    if name in BROAD_FOODS:
+        raise ValueError("Broad category is not a specific food")
+    return name
+
+
+type FoodName = Annotated[
+    str, Field(pattern=r"^[^\s、，,/;；()（）]{1,20}$"), AfterValidator(specific)
+]
+
+
+class Food(Contract):
+    name: FoodName
+    mention: Text
+    storage: Storage
+
+
+def merge_foods(foods: list[Food]) -> list[Food]:
+    merged: dict[str, Food] = {}
+    for food in foods:
+        merged.setdefault(food.name, food)
+    return list(merged.values())
+
+
 class Incident(Contract):
     title_concise: Text
     incident_date: date
     exposure_or_seizure_date: date | None
     is_seized_or_recalled: StrictBool
-    food_categories: list[Food] = Field(min_length=1, max_length=5)
-    specific_foods: list[Text]
+    foods: Annotated[list[Food], Field(min_length=1), AfterValidator(merge_foods)]
     hazard_type: Text
     hazard_severity: StrictInt = Field(ge=1, le=5)
     supply_chain_level: Level
@@ -106,9 +132,15 @@ class Incident(Contract):
             raise ValueError("Missing seizure date")
         if self.exposure_or_seizure_date and self.exposure_or_seizure_date < self.incident_date:
             raise ValueError("Exposure before incident")
-        if len(set(self.food_categories)) != len(self.food_categories):
-            raise ValueError("Duplicate category")
         return self
+
+    @property
+    def food_names(self) -> list[str]:
+        return [food.name for food in self.foods]
+
+    @property
+    def storages(self) -> set[Storage]:
+        return {food.storage for food in self.foods}
 
 
 class Alert(Incident):
@@ -151,7 +183,13 @@ class ActiveEvent(Report):
 
 
 class EventExtractor(Protocol):
-    def extract(self, article: Article, today: date) -> Incident | None: ...
+    def extract(
+        self, article: Article, today: date, known: Mapping[str, Storage]
+    ) -> Incident | None: ...
+
+
+def catalogue(incidents: Iterable[Incident]) -> dict[str, Storage]:
+    return {food.name: food.storage for incident in incidents for food in incident.foods}
 
 
 def resonance_scale(

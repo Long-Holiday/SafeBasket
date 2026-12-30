@@ -30,13 +30,16 @@ def test_full_run_offline_replay_and_corrupt_snapshot(tmp_path, now, report, mon
     path = out / "cities/140100.json"
     city = CityRiskPayload.model_validate_json(path.read_bytes())
     assert city.data_version == summary.data_version == meta.data_version
-    frozen = city.series["frozen_pork"]
+    frozen = city.series["冻猪肉"]
     assert summary.cities["140100"].today_max_score == frozen.scores[14] > 0
     (point,) = frozen.point_explanations[14]
     assert city.events[point.event_id].propagation.relation == "explicit_destination"
     timeline = TimelinePayload.model_validate_json((out / "timeline.json").read_bytes())
-    assert timeline.scores["frozen_pork"]["140100"] == frozen.scores
-    assert "aquatic" in timeline.scores and not timeline.scores["aquatic"]
+    assert timeline.scores["冻猪肉"]["140100"] == frozen.scores
+    assert timeline.scores.keys() == {"冻猪肉", "鲜猪肉"}
+    quiet = [c for c in summary.cities if not any(c in by for by in timeline.scores.values())]
+    untouched = CityRiskPayload.model_validate_json((out / f"cities/{quiet[0]}.json").read_bytes())
+    assert not untouched.series and summary.cities[quiet[0]].top_food is None
     (digest,) = EventsPayload.model_validate_json((out / "events.json").read_bytes()).events
     reach = {item.adcode: item for item in digest.reach}
     assert digest.event_id == point.event_id and reach["230100"].relation == "local"
@@ -47,7 +50,7 @@ def test_full_run_offline_replay_and_corrupt_snapshot(tmp_path, now, report, mon
     assert path.read_bytes() == original
     run(args, now + timedelta(days=1))
     next_city = CityRiskPayload.model_validate_json(path.read_bytes())
-    assert next_city.series["frozen_pork"].scores[:-1] == frozen.scores[1:]
+    assert next_city.series["冻猪肉"].scores[:-1] == frozen.scores[1:]
     version = (out / "meta.json").read_bytes()
     (state / "events_active.json").write_text("[")
     with pytest.raises(ValidationError):
@@ -64,8 +67,8 @@ def test_complete_outage_keeps_last_success_and_catches_up(tmp_path, now, report
     monkeypatch.setenv("DEEPSEEK_API_KEY", "offline")
 
     def fail(client, queries, hours):
-        assert hours == 48 and len(queries) == 6
-        return [], 6
+        assert hours == 48
+        return [], len(queries)
 
     monkeypatch.setattr("safebasket.cli.collect", fail)
     args = parser().parse_args(

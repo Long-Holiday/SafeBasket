@@ -2,14 +2,12 @@ import { useMemo, useState } from "react";
 import { client } from "@/shared/api/client";
 import { useResource } from "@/shared/api/useResource";
 import {
-  FOODS,
-  type Food,
   type NationalEvent,
   type Relation,
   type Timeline,
   TODAY,
 } from "@/shared/contract/risk";
-import { bandOf, FOOD_NAMES } from "@/shared/contract/wording";
+import { bandOf } from "@/shared/contract/wording";
 import { cityOf, nickname } from "@/shared/geo/cities";
 import { monthDay } from "@/shared/lib/date";
 import { BandBadge } from "@/shared/ui/BandBadge";
@@ -72,7 +70,7 @@ function EventDetail({ event, onPick }: { event: NationalEvent; onPick: (adcode:
 }
 
 function Nation({ home, onCity, timeline, events }: Props & { timeline: Timeline; events: NationalEvent[] }) {
-  const [food, setFood] = useState<Food | null>(null);
+  const [food, setFood] = useState<string | null>(null);
   const [day, setDay] = useState(TODAY);
   const [close, setClose] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
@@ -90,9 +88,9 @@ function Nation({ home, onCity, timeline, events }: Props & { timeline: Timeline
     <>
       <div className={styles.filters}>
         <div role="group" aria-label="食材筛选" className={styles.segments}>
-          {[null, ...FOODS].map((item) => (
+          {[null, ...Object.keys(timeline.scores)].map((item) => (
             <button key={item} type="button" aria-pressed={food === item} onClick={() => setFood(item)}>
-              {item ? FOOD_NAMES[item] : "全部食材"}
+              {item ?? "全部食材"}
             </button>
           ))}
         </div>

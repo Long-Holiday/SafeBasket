@@ -23,6 +23,7 @@ from .contracts.event import (
     Report,
     Source,
     batch_number,
+    catalogue,
 )
 from .contracts.output import MetaPayload, Status
 from .contracts.reference import Adcode, City, Edge, Parameters, Text
@@ -58,6 +59,7 @@ def process(
     status: Status = "healthy"
     processed = 0
     state.pending = []
+    known = catalogue(state.events)
     today = now.astimezone(CST).date()
     for index, group in enumerate(groups):
         primary = enrich(group[0])
@@ -70,7 +72,7 @@ def process(
         result = None
         try:
             if article and article.source.key not in state.seen:
-                result = extractor.extract(article, today)
+                result = extractor.extract(article, today, known)
         except Unavailable as exc:
             logger.warning("Extraction interrupted: %s", exc)
             state.pending = [a for g in groups[index:] for a in g][:600]
@@ -78,6 +80,7 @@ def process(
         except InvalidExtraction:
             status = "degraded_llm"
         if article and result:
+            known |= catalogue([result])
             reports.append(
                 Report(
                     **result.model_dump(),

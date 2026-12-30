@@ -1,9 +1,11 @@
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from math import isclose
 
-from safebasket.contracts.event import Article, Incident
+from safebasket.contracts.event import Article, Food, Incident
+from safebasket.contracts.reference import Storage
 
 _NUMBER = r"(?:\d{1,2}|[一二三]?十[一二三四五六七八九]?|[一二三四五六七八九])"
 _YEAR_DIGITS = str.maketrans("〇零一二三四五六七八九", "00123456789")
@@ -111,7 +113,7 @@ def enforcement_date(article: Article, incident: Incident, dates: Timeline) -> d
             continue
         if not city_mentioned(incident.origin_location.city.removesuffix("市"), sentence):
             continue
-        if not any(food in sentence for food in incident.specific_foods):
+        if not any(food.mention in sentence for food in incident.foods):
             continue
         if not has_control_action(sentence) and not re.search(
             r"(?:启动|开展|实施).{0,15}(?:联合执法|专项整治行动)", sentence
@@ -120,6 +122,14 @@ def enforcement_date(article: Article, incident: Incident, dates: Timeline) -> d
         if timeline(sentence, article.source.published_at).events == dates.events:
             return day
     return None
+
+
+def grounded_foods(foods: list[Food], known: Mapping[str, Storage], text: str) -> list[Food]:
+    return [
+        food.model_copy(update={"mention": mention, "storage": known.get(food.name, food.storage)})
+        for food in foods
+        if (mention := next((m for m in (food.mention, food.name) if m in text), None))
+    ]
 
 
 def city_mentioned(name: str, text: str) -> bool:
@@ -158,12 +168,7 @@ def has_control_action(text: str) -> bool:
 
 
 def confirmed_no_distribution(article: Article, incident: Incident) -> bool:
-    if (
-        not incident.is_seized_or_recalled
-        or incident.explicit_destinations
-        or len(incident.food_categories) != 1
-        or not incident.specific_foods
-    ):
+    if not incident.is_seized_or_recalled or incident.explicit_destinations:
         return False
     for sentence in re.split(r"[。！？；\n]", article.evidence):
         if not re.search(
@@ -174,6 +179,6 @@ def confirmed_no_distribution(article: Article, incident: Incident) -> bool:
             continue
         if re.search(r"部分|剩余|尚未确认|无法确认|能否|是否|网传|谣言|可能|如果|尚待", sentence):
             continue
-        if all(food in sentence for food in incident.specific_foods):
+        if all(food.mention in sentence for food in incident.foods):
             return True
     return False
