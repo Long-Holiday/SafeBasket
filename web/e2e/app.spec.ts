@@ -11,6 +11,14 @@ async function published(request: APIRequestContext, adcode: string): Promise<Ci
   return citySchema.parse(await (await request.get(`/data/cities/${adcode}.json`)).json());
 }
 
+function topFood({ series }: CityRisk): string {
+  const [food] = Object.keys(series);
+  if (!food) throw new Error("No published food");
+  return food;
+}
+
+const trendOf = (page: Page, food: string) => page.getByRole("slider", { name: new RegExp(`${food}风险走势`) });
+
 function reading({ series, dates }: CityRisk, food: string, day = TODAY): string {
   const score = series[food]?.scores[day] ?? Number.NaN;
   const label = day === TODAY ? "今天" : monthDay(dates[day] ?? "");
@@ -172,10 +180,11 @@ test("走势图可用键盘逐日查看，地图可查看事件与波及城市",
   const { events } = eventsSchema.parse(await (await request.get("/data/events.json")).json());
   const reach = events.find(({ title }) => title.startsWith("哈尔滨大型冷库"))?.reach.length;
   await openWithMap(page);
-  const chart = page.getByRole("slider", { name: /冻猪肉风险走势/ });
+  const food = topFood(taiyuan);
+  const chart = trendOf(page, food);
   await chart.focus();
   await chart.press("ArrowRight");
-  await expect(chart).toHaveAttribute("aria-valuetext", reading(taiyuan, "冻猪肉", TODAY + 1));
+  await expect(chart).toHaveAttribute("aria-valuetext", reading(taiyuan, food, TODAY + 1));
   await page.getByRole("button", { name: new RegExp(`哈尔滨大型冷库.*波及 ${reach} 城`) }).click();
   await page.getByRole("button", { name: /长春.*报道点名/ }).click();
   await page.getByRole("button", { name: "看长春的买菜建议" }).click();
@@ -193,7 +202,8 @@ test("没有风险信号的城市不列食材，并说明不等于检测合格",
   await expect(page.getByRole("slider", { name: /风险走势/ })).toHaveCount(0);
 });
 
-test("断网后仍能打开上次的城市并说明数据来自缓存", async ({ page, context }) => {
+test("断网后仍能打开上次的城市并说明数据来自缓存", async ({ page, context, request }) => {
+  const food = topFood(await published(request, "140100"));
   await page.goto("/?city=140100");
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.reload();
@@ -201,5 +211,5 @@ test("断网后仍能打开上次的城市并说明数据来自缓存", async ({
   await context.setOffline(true);
   await page.reload();
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-  await expect(page.getByRole("slider", { name: /冻猪肉风险走势/ })).toBeVisible();
+  await expect(trendOf(page, food)).toBeVisible();
 });
