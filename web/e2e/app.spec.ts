@@ -81,10 +81,21 @@ for (const adcode of ["140100", "100000"]) test(`适老化硬约束：AAA 对比
       const { height } = control.getBoundingClientRect();
       if (height && height < 48) found.push(`点击区域 ${control.textContent}`);
     }
-    if (document.documentElement.scrollWidth > innerWidth) found.push("横向滚动");
+    if (document.documentElement.scrollWidth > document.documentElement.clientWidth) found.push("横向滚动");
     return found;
   });
   expect(offenders).toEqual([]);
+});
+
+for (const adcode of ["140100", "100000"]) test(`320px 小屏放大字号并展开所有折叠内容后不横向滚动（${adcode}）`, async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await openWithMap(page, adcode);
+  await page.getByRole("button", { name: "放大字号" }).click();
+  const overflow = await page.evaluate(() => {
+    for (const details of document.querySelectorAll("details")) details.open = true;
+    return document.documentElement.scrollWidth - document.documentElement.clientWidth;
+  });
+  expect(overflow).toBe(0);
 });
 
 test("点击城市区块在本地判定所属城市，只请求对应城市数据并更新走势", async ({ page, request, baseURL }) => {
