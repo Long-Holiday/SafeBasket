@@ -50,6 +50,7 @@ jobs:
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           DEEPSEEK_MODEL: ${{ vars.DEEPSEEK_MODEL }}
+          MAX_DAILY_COST_CNY: ${{ vars.MAX_DAILY_COST_CNY }}
           SKIP: ${{ inputs.skip_llm }}
           HOURS: ${{ inputs.lookback_hours }}
         run: |
@@ -89,7 +90,6 @@ jobs:
           retention-days: 30
   deploy:
     needs: pipeline
-    if: vars.CLOUDFLARE_ACCOUNT_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -105,6 +105,20 @@ jobs:
           path: web/public/data
       - name: Reject simulated or empty data
         run: jq -e '.pipeline_status != "simulation" and .active_event_count > 0' public/data/meta.json
+      - name: Resolve the only reachable account and ensure the Pages project
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          api() { curl -sS --retry 3 --max-time 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' "https://api.cloudflare.com/client/v4/$1" "${@:2}"; }
+          account=$(api accounts | jq -er 'if .success and (.result | length) == 1 then .result[0].id else error("token must reach exactly one account: \(.errors)") end')
+          echo "::add-mask::$account"
+          echo "CLOUDFLARE_ACCOUNT_ID=$account" >> "$GITHUB_ENV"
+          project=$(api "accounts/$account/pages/projects/safebasket")
+          if jq -e 'any(.errors[]?; .code == 8000007)' <<< "$project" > /dev/null; then
+            project=$(api "accounts/$account/pages/projects" -d '{"name":"safebasket","production_branch":"main"}')
+          fi
+          jq -er 'if .success then "https://\(.result.subdomain)" else error("\(.errors)") end' <<< "$project"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -117,4 +131,3 @@ jobs:
       - run: npx --yes wrangler@4.177.0 pages deploy dist --project-name safebasket --branch main
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
