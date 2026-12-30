@@ -24,9 +24,9 @@ from .contracts.event import (
     batch_number,
     catalogue,
 )
-from .contracts.freight import FlowKernels, Freight, FreightMatrix
+from .contracts.freight import FlowKernel, Freight, FreightMatrix
 from .contracts.output import MetaPayload, Status
-from .contracts.reference import NATION, Adcode, City, Parameters, Text
+from .contracts.reference import NATION, Adcode, City, Parameters, Storage, Text
 from .extract.deepseek_client import DeepSeek, InvalidExtraction, Refused, Unavailable
 from .extract.evidence import confirmed_no_distribution
 from .extract.prefilter import Rules, cluster, reviewable, usable
@@ -251,7 +251,9 @@ def reference(path: Path) -> tuple[dict[str, City], Freight, Parameters]:
             cities[code].counties = group
     freight = Freight(
         matrix=FreightMatrix.model_validate_json((path / "freight_matrix.json").read_bytes()),
-        kernels=TypeAdapter(FlowKernels).validate_json((path / "flow_kernels.json").read_bytes()),
+        kernels=TypeAdapter(dict[Storage, FlowKernel]).validate_json(
+            (path / "flow_kernels.json").read_bytes()
+        ),
     )
     if set(freight.matrix.codes) != set(cities):
         raise ValueError("Freight matrix and city table differ")
