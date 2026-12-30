@@ -1,5 +1,8 @@
+import json
 import math
+from collections import Counter, defaultdict
 from datetime import date, timedelta
+from pathlib import Path
 
 import networkx as nx
 import numpy as np
@@ -24,7 +27,7 @@ from safebasket.contracts.output import TODAY
 from safebasket.contracts.reference import LEVELS, STORAGES, Parameters
 from safebasket.extract.evidence import confirmed_no_distribution
 from safebasket.model.calibration import _prepare_terms, _raw_hazards_for_records, as_of_events
-from safebasket.model.graph_diffusion import Network, bounded_routes
+from safebasket.model.graph_diffusion import Network, arrival_probability, bounded_routes
 from safebasket.model.impulse_curve import (
     effective_seizure_half_life,
     impulse,
@@ -407,6 +410,53 @@ def test_unresolved_severe_scandal_outranks_label_fraud_after_coverage_stops(ref
     bad["persistence"]["severity_share"][4] = 0.1
     with pytest.raises(ValueError, match="persistence"):
         Parameters.model_validate(bad)
+
+
+def test_unreported_cities_follow_shipment_volume_not_press_coverage(report, refs):
+    net = Network(*refs)
+    named = refs[0]["371300"].location()
+    base = activate(report.model_copy(update={"explicit_destinations": [named]}))
+
+    def weights(tonnes):
+        event = base.model_copy(update={"involved_volume_kg": tonnes * 1000.0})
+        spread = net.spread(event, "chilled")
+        return {
+            code: spread[code].transfer_weight if code in spread else 0.0
+            for code in ("371300", "110000", "140100")
+        }
+
+    small, medium, massive = weights(1), weights(100), weights(917.4)
+    hits = net.multipath("230100", "chilled", "L3")
+    for code in ("110000", "140100"):
+        assert hits[code][0] > hits["371300"][0]
+        assert small[code] < medium[code] < massive[code] < massive["371300"]
+        assert massive[code] > 0.4 * massive["371300"]
+
+
+def test_arrival_probability_matches_real_cross_city_batches(refs):
+    path = Path(__file__).parents[2] / "data_ref/real_inspections/logistics.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    net = Network(*refs)
+    pairs = []
+    for storage in ("chilled", "perishable", "durable"):
+        batches: dict[str, Counter[str]] = defaultdict(Counter)
+        for row in rows:
+            if row["storage"] == storage:
+                batches[row["origin_adcode"]][row["target_adcode"]] += row["volume_tons"]
+        effort = sum(batches.values(), Counter())
+        for origin, sent in batches.items():
+            hits = net.multipath(origin, storage, "L3")
+            expected = {
+                code: hits[code][0] * (effort[code] - sent[code]) for code in effort if code in hits
+            }
+            scale = sent.total() / max(sum(expected.values()), 1e-9)
+            pairs += [(scale * x, sent[code] > 0) for code, x in expected.items()]
+    clustering = refs[2].shipment_clustering
+    for low, high in ((0.5, 1.0), (1.0, 2.0), (2.0, 5.0), (5.0, 20.0)):
+        band_pairs = [(x, hit) for x, hit in pairs if low <= x < high]
+        predicted = np.mean([arrival_probability(x, clustering) for x, _ in band_pairs])
+        assert len(band_pairs) >= 50
+        assert predicted == pytest.approx(np.mean([hit for _, hit in band_pairs]), abs=0.12)
 
 
 def test_secondary_redistribution_and_no_backtracking(report, refs):

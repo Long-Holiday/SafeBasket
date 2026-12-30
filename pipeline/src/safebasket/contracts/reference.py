@@ -120,6 +120,8 @@ class Parameters(Contract):
     pre_exposure_volume_exp: float = Field(default=0.30, ge=0, le=1.0)
     secondary_redistribution: bool = True
     media_coverage: MediaCoverageParams = Field(default_factory=MediaCoverageParams)
+    shipment_payload_kg: PositiveFloat = 10_000.0
+    shipment_clustering: PositiveFloat = 1.0
     persistence: Persistence = Field(default_factory=Persistence)
 
     @model_validator(mode="after")

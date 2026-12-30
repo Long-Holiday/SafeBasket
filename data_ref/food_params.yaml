@@ -16,6 +16,8 @@ flow_radiation_mix: 0.0
 flow_distance_power: 1.5
 diffusion_exponent: 0.62
 spill_volume_exp: 0.35
+shipment_payload_kg: 10000   # 单车载重，涉案量折算车次
+shipment_clustering: 1.0     # 货物集中于少数客户的程度，由真实跨城批次拟合
 seizure_volume_exp: 0.25
 small_volume_exp: 0.50
 severity_spill_multiplier:

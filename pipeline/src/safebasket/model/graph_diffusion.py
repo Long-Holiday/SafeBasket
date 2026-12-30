@@ -35,6 +35,10 @@ def event_spill_scale(event: ActiveEvent, params: Parameters) -> float:
     return float(min(1.45, max(0.75, vol_factor * sev_factor)))
 
 
+def arrival_probability(expected_shipments: float, clustering: float) -> float:
+    return float(-math.expm1(-clustering * math.log1p(expected_shipments / clustering)))
+
+
 def distance_decay(km: float, radius: float, power: float) -> float:
     if power <= 0.0:
         return math.exp(-km / radius)
@@ -372,6 +376,7 @@ class Network:
         paths = self.paths(origin, storage, level)
         gamma = self.params.diffusion_exponent
         spill = event_spill_scale(event, self.params)
+        shipments = (event.involved_volume_kg or 0.0) / self.params.shipment_payload_kg
         route_nodes: dict[str, tuple[str, ...]] = {origin: (origin,)}
         for target in sorted((multi.keys() | explicit) - {origin}):
             metrics = multi.get(target)
@@ -391,7 +396,11 @@ class Network:
                     rule.explicit_floor, min(0.95, rule.explicit_gain * spill * effective_hit)
                 )
             else:
-                weight = min(0.95, rule.diffusion_gain * spill * effective_hit)
+                arrival = arrival_probability(shipments * hit_prob, self.params.shipment_clustering)
+                weight = max(
+                    min(0.95, rule.diffusion_gain * spill * effective_hit),
+                    rule.explicit_floor * arrival,
+                )
                 if weight < rule.cutoff:
                     continue
             route_nodes[target] = route.nodes
