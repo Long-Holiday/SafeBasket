@@ -196,3 +196,36 @@ def test_nationwide_export_return_reaches_all_cities_and_respects_containment(
         (out / "events.json").read_bytes()
     ).events
     assert contained_digest.is_contained and contained_digest.reach == []
+
+
+def test_queries_option_filters_groups_and_rejects_unknown(tmp_path, now, monkeypatch):
+    state = tmp_path / "state"
+    out = tmp_path / "data"
+    state.mkdir()
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "offline")
+    seen = []
+
+    def fake_collect(google, bing, queries, backup, spans, hours, raw_dir):
+        seen.append(list(queries))
+        return [], 0
+
+    monkeypatch.setattr("safebasket.cli.collect", fake_collect)
+    args = parser().parse_args(
+        [
+            "run",
+            "--queries",
+            "export_return",
+            "food_contact",
+            "--state-dir",
+            str(state),
+            "--out-dir",
+            str(out),
+        ]
+    )
+    meta = run(args, now)
+    assert seen == [["export_return", "food_contact"]] and meta.pipeline_status == "healthy"
+    bad = parser().parse_args(
+        ["run", "--queries", "nonexistent", "--state-dir", str(state), "--out-dir", str(out)]
+    )
+    with pytest.raises(ValueError, match="Unknown query groups"):
+        run(bad, now)

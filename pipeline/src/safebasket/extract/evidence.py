@@ -51,13 +51,18 @@ _EXPORT_ORIGIN = re.compile(
     r"|出口[^。！？；\n]{0,16}(?:转内销|退运|退回)"
     r"|外贸尾单|出口转内销|输(?:欧|美|日|韩|德|英|法|澳)"
     r"|(?:退运|退回)[^。！？；\n]{0,12}(?:中国|我国|国内|转内销)"
-    r"|(?:欧盟|RASFF|FDA|德国|美国|日本|韩国|英国|法国|澳大利亚|加拿大)[^。！？；\n]{0,24}(?:中国|我国|国产)[^。！？；\n]{0,24}(?:退回|退运|扣留|召回|超标|不合格|通报)"
+    r"|(?:欧盟|RASFF|FDA|德国|美国|日本|韩国|英国|法国|澳大利亚|加拿大|厚生劳动省|食品药品安全部)[^。！？；\n]{0,24}(?:中国|我国|国产|来源于中国|原产中国|产自中国)[^。！？；\n]{0,24}(?:退回|退运|扣留|召回|超标|不合格|通报|强化检查)"
     r"|(?:中国|我国|国产)[^。！？；\n]{0,24}(?:被|遭)(?:欧盟|德国|美国|日本|韩国|英国|法国|澳大利亚|加拿大|海外|境外)[^。！？；\n]{0,12}(?:退回|退运|扣留|召回|通报|拦截|拒绝入境)",
     re.I,
 )
 _EXPORT_HAZARD = re.compile(
-    r"退回|退运|扣留|扣押|拦截|拒绝入境|禁止入境|召回|通报|预警|超标|不合格|检出|下架|查封|查获|查处|转内销"
+    r"退回|退运|扣留|扣押|拦截|拒绝入境|禁止入境|召回|通报|预警|超标|不合格|检出|下架|查封|查获|查处|转内销|强化检查"
 )
+_OVERSEAS_ALERT = re.compile(r"RASFF|欧盟食品|欧盟通报|FDA|厚生劳动省|食品药品安全部", re.I)
+_CHINA_EXPORT_ORIGIN = re.compile(
+    r"(?:来源于|原产|产自)(?:中国|我国)|(?:中国产|我国产)|(?:我国|中国)出口"
+)
+_IMPORT_REJECTION = re.compile(r"进口[^。！？；\n]{0,20}(?:退运|不合格|超标)")
 _FOREIGN_EXPORT = re.compile(
     r"(?:美国|日本|韩国|印度|德国|法国|英国|加拿大|澳大利亚|澳洲|泰国|越南|巴西|俄罗斯|西班牙|意大利)出口"
 )
@@ -284,6 +289,12 @@ def is_export_return(text: str) -> bool:
             and not (_FOREIGN_EXPORT.search(sentence) and not _CHINA_SUBJECT.search(sentence))
         ):
             return True
+    if (
+        _OVERSEAS_ALERT.search(text)
+        and _CHINA_EXPORT_ORIGIN.search(text)
+        and _EXPORT_HAZARD.search(text)
+    ):
+        return not (_IMPORT_REJECTION.search(text) and not _CHINA_EXPORT_ORIGIN.search(text))
     return False
 
 

@@ -94,6 +94,8 @@ def test_county_city_is_recognised_without_its_suffix(refs):
         "外贸尾单密胺餐具检出甲醛迁移量不合格。",
         "我国输美水产被FDA扣留。",
         "中国陶瓷餐具被德国退运，相关企业已下架。",
+        "欧盟食品及饲料快速预警系统(RASFF)通报食品接触材料类产品抽检不合格案例14起。其中来源于中国11起。",
+        "韩国延长对中国产木耳、冷冻鲍鱼的强化检查时间，2026年12月22日韩国食品药品安全部发布违规通报。",
     ],
 )
 def test_export_return_evidence_matches_chinese_export_alerts(text):

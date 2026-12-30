@@ -34,20 +34,30 @@ def collect(
     articles = []
     failures = 0
     for index, (name, span) in enumerate(product(queries, spans)):
+        fallback_xml: bytes | None = None
         for search, suffix in (
             (partial(google.search, queries[name], span), "xml"),
             (partial(bing.search, backup[name], hours), "bing.xml"),
         ):
             try:
                 content = search()
-                articles.extend(parse_rss(content))
+                parsed = parse_rss(content)
             except (ValueError, httpx.HTTPError) as exc:
                 logger.warning("RSS %s (%s) failed: %s", name, suffix, type(exc).__name__)
                 failures += suffix == "xml"
                 continue
+            if not parsed and suffix == "xml":
+                fallback_xml = content
+                continue
+            if not parsed and fallback_xml is not None:
+                continue
+            articles.extend(parsed)
             if raw_dir is not None:
                 (raw_dir / f"{index:02d}.{suffix}").write_bytes(content)
+            fallback_xml = None
             break
+        if fallback_xml is not None and raw_dir is not None:
+            (raw_dir / f"{index:02d}.xml").write_bytes(fallback_xml)
     return articles, failures
 
 

@@ -304,6 +304,16 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
             yaml.safe_load((ref / "manual_overrides.yaml").read_bytes())
         )
     rules = Rules.model_validate(yaml.safe_load((ref / "rss_queries.yaml").read_bytes()))
+    if chosen_queries := getattr(args, "queries", None):
+        unknown = [q for q in chosen_queries if q not in rules.queries]
+        if unknown:
+            raise ValueError(f"Unknown query groups: {unknown}")
+        rules = rules.model_copy(
+            update={
+                "queries": {q: rules.queries[q] for q in chosen_queries},
+                "backup": {q: rules.backup[q] for q in chosen_queries},
+            }
+        )
     for event in [*state.events, *overrides.add_events]:
         locations = [
             *([] if event.origin_location == NATION else [event.origin_location]),
@@ -432,6 +442,9 @@ def parser() -> argparse.ArgumentParser:
     )
     command.add_argument("--calibration", type=Path, help="Optional calibrated artifact JSON")
     command.add_argument("--lookback-hours", type=int, choices=range(24, 505, 24), metavar="HOURS")
+    command.add_argument(
+        "--queries", nargs="+", metavar="NAME", help="Run only the named RSS query groups"
+    )
     command.add_argument("--dry-run", action="store_true", help="Offline validation without writes")
     mode = command.add_mutually_exclusive_group()
     mode.add_argument(

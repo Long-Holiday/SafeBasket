@@ -114,6 +114,27 @@ def test_bing_covers_only_failed_feeds_which_stay_counted(connect, tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["00.bing.xml", "01.xml"]
 
 
+def test_empty_google_feed_falls_back_to_bing_without_failure(connect, tmp_path):
+    date = "Mon, 28 Dec 2026 18:00:00 GMT"
+    asked = []
+
+    def handler(request):
+        query = request.url.params["q"]
+        asked.append(query)
+        if query.startswith("empty"):
+            return httpx.Response(200, text=bing_feed())
+        items = [(TITLE, "https%3a%2f%2fexample.org%2ffill", date, "人民网")]
+        return httpx.Response(200, text=bing_feed(*items))
+
+    _, google, bing = connect(handler)
+    articles, failures = collect(
+        google, bing, {"a": "empty"}, {"a": "fill"}, ["when:2d"], 48, raw_dir=tmp_path
+    )
+    assert asked == ["empty when:2d", "fill"] and failures == 0
+    assert [a.source.url[-4:] for a in articles] == ["fill"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["00.bing.xml"]
+
+
 def test_reprint_replaces_decoding_only_for_same_recent_equally_trusted_story(
     connect, monkeypatch, article, now
 ):
