@@ -696,7 +696,7 @@ def build_dataset(max_pages: int, out_dir: Path, cache_dir: Path) -> dict[str, A
     try:
         metas = discover_notices(http, max_pages=max_pages)
         inspection_counts: dict[tuple[date, str, Storage], list[int]] = defaultdict(lambda: [0, 0])
-        logistics_counts: Counter[tuple[str, str, Storage]] = Counter()
+        logistics_counts: Counter[tuple[date, str, str, Storage]] = Counter()
         notice_records: list[dict[str, Any]] = []
         prov_match_stats: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0, 0])
         inspection_urls: set[str] = set()
@@ -774,7 +774,7 @@ def build_dataset(max_pages: int, out_dir: Path, cache_dir: Path) -> dict[str, A
             q_matched = 0
             u_matched = 0
             local_insp: dict[tuple[date, str, Storage], list[int]] = defaultdict(lambda: [0, 0])
-            local_log: Counter[tuple[str, str, Storage]] = Counter()
+            local_log: Counter[tuple[date, str, str, Storage]] = Counter()
             for r in q_food:
                 if r["samp_prov"] and resolver.resolve_province(r["samp_prov"]) not in (
                     None,
@@ -785,20 +785,20 @@ def build_dataset(max_pages: int, out_dir: Path, cache_dir: Path) -> dict[str, A
                 if storage is None:
                     continue
                 samp = resolve_sampled(r)
-                if samp is not None and samp in cities:
+                if samp is not None and samp in cities and samp[:2] == target_pcode:
                     q_matched += 1
                     local_insp[meta.notice_date, samp, storage][0] += 1
                     orig = resolver.resolve(r["prod_addr"], None) or resolver.resolve(
                         r["prod_name"], None
                     )
                     if orig is not None and orig in cities and orig != samp:
-                        local_log[orig, samp, storage] += 1
+                        local_log[meta.notice_date, orig, samp, storage] += 1
             for r in u_food:
                 storage = map_storage(r["category"], r["food"])
                 if storage is None:
                     continue
                 samp = resolve_sampled(r)
-                if samp is not None and samp in cities:
+                if samp is not None and samp in cities and samp[:2] == target_pcode:
                     u_matched += 1
                     local_insp[meta.notice_date, samp, storage][0] += 1
                     local_insp[meta.notice_date, samp, storage][1] += 1
@@ -806,7 +806,7 @@ def build_dataset(max_pages: int, out_dir: Path, cache_dir: Path) -> dict[str, A
                         r["prod_name"], None
                     )
                     if orig is not None and orig in cities and orig != samp:
-                        local_log[orig, samp, storage] += 1
+                        local_log[meta.notice_date, orig, samp, storage] += 1
 
             q_rate = q_matched / len(q_food) if q_food else 0.0
             u_rate = u_matched / len(u_food) if u_food else q_rate
@@ -935,8 +935,9 @@ def build_dataset(max_pages: int, out_dir: Path, cache_dir: Path) -> dict[str, A
                 target_adcode=dst,
                 storage=storage,
                 volume_tons=float(cnt),
+                observed_date=obs_date,
             )
-            for (orig, dst, storage), cnt in sorted(logistics_counts.items())
+            for (obs_date, orig, dst, storage), cnt in sorted(logistics_counts.items())
             if orig != dst and cnt > 0
         ]
 

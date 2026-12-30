@@ -8,11 +8,12 @@ severity_base:
   5: 0.95   # 急性中毒/剧毒污染
 
 flow_origin_exp: 0.25
-flow_dest_exp: 0.50
+flow_dest_exp: 0.80
 hub_capacity_boost: 0.50
 hub_transshipment: 0.85
 nonhub_transshipment: 0.50
-flow_radiation_mix: 0.30
+flow_radiation_mix: 0.0
+flow_distance_power: 1.5
 diffusion_exponent: 0.62
 spill_volume_exp: 0.35
 seizure_volume_exp: 0.25

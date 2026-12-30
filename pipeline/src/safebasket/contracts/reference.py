@@ -86,6 +86,7 @@ class Parameters(Contract):
     hub_transshipment: Unit = 0.85
     nonhub_transshipment: Unit = 0.50
     flow_radiation_mix: Unit = 0.0
+    flow_distance_power: float = Field(default=0.0, ge=0.0, le=4.0)
     diffusion_exponent: float = Field(default=0.62, gt=0, le=1)
     spill_volume_exp: float = Field(default=0.35, ge=0, le=1)
     seizure_volume_exp: float = Field(default=0.25, ge=0, le=1)

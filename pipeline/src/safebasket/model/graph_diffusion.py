@@ -35,6 +35,12 @@ def event_spill_scale(event: ActiveEvent, params: Parameters) -> float:
     return float(min(1.45, max(0.75, vol_factor * sev_factor)))
 
 
+def distance_decay(km: float, radius: float, power: float) -> float:
+    if power <= 0.0:
+        return math.exp(-km / radius)
+    return float((1.0 + km / radius) ** (-power))
+
+
 def _haversine_km(a: City, b: City) -> float:
     x, y = math.radians(a.lat), math.radians(b.lat)
     h = (
@@ -168,13 +174,16 @@ class Network:
         o_exp = self.params.flow_origin_exp
         d_exp = self.params.flow_dest_exp
         hub_boost = self.params.hub_capacity_boost
+        dist_power = self.params.flow_distance_power
 
         for (i, j), (km, days) in edge_map.items():
             alpha = outbound.get(self.codes[i][:2], 1.0)
             hi = 1.0 + hub_boost if self.is_hub[i] else 1.0
             pi = self.pops[i] / 5_000_000.0
             pj = self.pops[j] / 5_000_000.0
-            f_grav[i, j] = alpha * hi * (pi**o_exp) * (pj**d_exp) * math.exp(-km / radius)
+            f_grav[i, j] = (
+                alpha * hi * (pi**o_exp) * (pj**d_exp) * distance_decay(km, radius, dist_power)
+            )
             km_mat[i, j] = km
             v_obs = obs_volume.get((i, j), 0.0)
             if v_obs > 0 and (i, j) in obs_days:

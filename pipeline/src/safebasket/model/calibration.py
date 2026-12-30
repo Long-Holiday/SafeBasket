@@ -24,7 +24,7 @@ from safebasket.contracts.calibration import (
 from safebasket.contracts.event import ActiveEvent, resonance_scale
 from safebasket.contracts.reference import STORAGES, Adcode, City, Edge, Parameters, Storage
 
-from .graph_diffusion import Network
+from .graph_diffusion import Network, distance_decay
 from .impulse_curve import (
     SOFT_CAP_CEILING,
     effective_seizure_half_life,
@@ -190,7 +190,12 @@ def _estimate_outbound(
             hi = 1.0 + hub_boost if c_src.hub else 1.0
             pi = float(c_src.population or 5_000_000) / 5_000_000.0
             pj = float(c_dst.population or 5_000_000) / 5_000_000.0
-            prov_weight[src[:2]] += hi * (pi**o_exp) * (pj**d_exp) * math.exp(-km / radius)
+            prov_weight[src[:2]] += (
+                hi
+                * (pi**o_exp)
+                * (pj**d_exp)
+                * distance_decay(km, radius, params.flow_distance_power)
+            )
     if not prov_weight:
         for code in {src for src, _ in obs_pairs}:
             city = cities[code]
@@ -257,6 +262,7 @@ def _prior_flow_matrix(
     hub_boost = params.hub_capacity_boost
     f_grav = np.zeros((n, n), dtype=np.float64)
     edge_pairs: list[tuple[int, int]] = []
+    dist_power = params.flow_distance_power
     for e in edges:
         i, j = index[e.source], index[e.target]
         edge_pairs.append((i, j))
@@ -264,7 +270,9 @@ def _prior_flow_matrix(
         hi = 1.0 + hub_boost if base_net.is_hub[i] else 1.0
         pi = base_net.pops[i] / 5_000_000.0
         pj = base_net.pops[j] / 5_000_000.0
-        f_grav[i, j] = alpha * hi * (pi**o_exp) * (pj**d_exp) * math.exp(-e.km / radius)
+        f_grav[i, j] = (
+            alpha * hi * (pi**o_exp) * (pj**d_exp) * distance_decay(e.km, radius, dist_power)
+        )
 
     g_sum = float(f_grav.sum())
     f_prior = f_grav / g_sum if g_sum > 0 else f_grav
@@ -282,6 +290,18 @@ def _prior_flow_matrix(
     return f_prior
 
 
+def _outbound_reach_matrix(f_prior: Vector, eta: Vector, max_hops: int = 4) -> Vector:
+    row_sum = f_prior.sum(axis=1, keepdims=True)
+    p = np.divide(f_prior, row_sum, out=np.zeros_like(f_prior), where=row_sum > 0)
+    reach = p.copy()
+    cur = p.copy()
+    for _ in range(max_hops - 1):
+        cur = (cur * eta[None, :]) @ p
+        np.fill_diagonal(cur, 0.0)
+        reach += cur
+    return reach
+
+
 def _score_flow_candidate(
     storage: Storage,
     cities: dict[str, City],
@@ -294,10 +314,14 @@ def _score_flow_candidate(
     overrides: dict[str, float],
     mix: float,
     r_scale: float,
+    use_multihop: bool = False,
 ) -> float:
+    def pred_mat(mat: Vector) -> Vector:
+        return _outbound_reach_matrix(mat, base_net.eta) if use_multihop else mat
+
     if not origin_folds:
         mat = _prior_flow_matrix(storage, cities, edges, params, overrides, mix, r_scale, base_net)
-        return _weighted_kl(mat, obs_by_origin)
+        return _weighted_kl(pred_mat(mat), obs_by_origin)
     fold_kl = 0.0
     for holdout in origin_folds:
         train_pairs = {
@@ -306,7 +330,7 @@ def _score_flow_candidate(
         fold_out = _estimate_outbound(train_pairs, cities, params, edges, storage)
         mat = _prior_flow_matrix(storage, cities, edges, params, fold_out, mix, r_scale, base_net)
         test_obs = {i: obs_by_origin[i] for i in holdout}
-        fold_kl += _weighted_kl(mat, test_obs)
+        fold_kl += _weighted_kl(pred_mat(mat), test_obs)
     return fold_kl / len(origin_folds)
 
 
@@ -346,18 +370,22 @@ def calibrate_logistics(
             )
         )
 
+    edge_set = {(e.source, e.target) for e in edges}
     base_net = Network(cities, edges, params)
     hyper: dict[Storage, tuple[float, float, float]] = {}
     outbound_overrides: dict[Storage, dict[str, float]] = {}
     mix_grid = (0.0, 0.25, 0.5, 0.75, 1.0)
     radius_grid = (0.5, 0.75, 1.0, 1.35, 1.8)
-    prior_grid = (50.0, 200.0, 500.0, 2000.0)
 
     for storage in STORAGES:
         obs_pairs = {(src, dst): vol for (f, src, dst), vol in agg_vol.items() if f == storage}
         if not obs_pairs:
             hyper[storage] = (params.flow_radiation_mix, 1.0, 500.0)
             continue
+
+        total_obs_vol = sum(obs_pairs.values())
+        direct_vol = sum(v for pair, v in obs_pairs.items() if pair in edge_set)
+        use_multihop = (direct_vol / total_obs_vol) < 0.80 if total_obs_vol > 0 else False
 
         overrides = _estimate_outbound(obs_pairs, cities, params, edges, storage)
         if overrides:
@@ -391,6 +419,7 @@ def calibrate_logistics(
                     overrides,
                     mix,
                     r_scale,
+                    use_multihop=use_multihop,
                 )
                 if score < best_score - 1e-9:
                     best_score = score
@@ -419,13 +448,17 @@ def calibrate_logistics(
                     overrides,
                     mix,
                     r_scale,
+                    use_multihop=use_multihop,
                 )
                 if score < best_score - 1e-9:
                     best_score = score
                     best_mix = mix
                     best_radius = r_scale
 
-        best_prior_tons = 500.0
+        min_prior = max(500.0, float(len(edges)))
+        base_tons = max(min_prior, total_obs_vol)
+        prior_grid = (base_tons, 2.0 * base_tons, 8.0 * base_tons, 32.0 * base_tons)
+        best_prior_tons = base_tons
         sorted_edges = sorted(obs_pairs.items())
         if len(sorted_edges) >= 4:
             best_mat = _prior_flow_matrix(
@@ -441,13 +474,20 @@ def calibrate_logistics(
                 for hold_idx in edge_splits:
                     fused = p_tons * best_mat.copy()
                     test_by_dest: dict[int, list[tuple[int, float]]] = defaultdict(list)
+                    test_by_origin: dict[int, list[tuple[int, float]]] = defaultdict(list)
                     for idx_e, ((src, dst), vol) in enumerate(sorted_edges):
                         i, j = base_net.index[src], base_net.index[dst]
                         if idx_e in hold_idx:
                             test_by_dest[j].append((i, vol))
+                            test_by_origin[i].append((j, vol))
                         else:
                             fused[i, j] += vol
-                    p_kl += _weighted_kl(fused.T, test_by_dest)
+                    if use_multihop:
+                        p_kl += _weighted_kl(
+                            _outbound_reach_matrix(fused, base_net.eta), test_by_origin
+                        )
+                    else:
+                        p_kl += _weighted_kl(fused.T, test_by_dest)
                 avg_kl = p_kl / len(edge_splits)
                 if avg_kl < best_p_score - 1e-9:
                     best_p_score = avg_kl
@@ -464,12 +504,13 @@ def fit_beta_calibration(raw_probs: Vector, samples: Vector, fails: Vector) -> B
     p = np.clip(raw_probs, 1e-6, 1.0 - 1e-6)
     lp = np.log(p)
     l1mp = np.log1p(-p)
+    eff_info = min(float(fails.sum()), max(0.0, total - float(fails.sum())))
+    reg_strength = max(1e-3, 3.0 / max(eff_info, 1.0))
 
     def loss(theta: Vector) -> float:
         a, b, c = float(theta[0]), float(theta[1]), float(theta[2])
         logit = np.clip(c + a * lp - b * l1mp, -30.0, 30.0)
         nll = (samples * np.logaddexp(0.0, logit) - fails * logit).sum() / total
-        reg_strength = max(1e-3, 2.0 / max(total, 1.0))
         reg = reg_strength * ((a - 1.0) ** 2 + (b - 1.0) ** 2 + c**2)
         return float(nll + reg)
 
@@ -789,24 +830,44 @@ def _storage_raw_probs(
     return np.asarray(-np.expm1(-(h0 + h_scaled)), dtype=np.float64)
 
 
-def _refit_eb_overlay(
+def _recency_weights(
     recs: list[InspectionRecord],
-    samples: Vector,
-    eff_fails: Vector,
+    ref_date: date,
+    half_life_days: float | None,
+    anchor_weight: float = 0.30,
+) -> Vector:
+    if half_life_days is None or not recs:
+        return np.ones(len(recs), dtype=np.float64)
+    ages = np.array(
+        [max(0.0, float((ref_date - r.inspection_date).days)) for r in recs], dtype=np.float64
+    )
+    decay = np.exp2(-ages / half_life_days)
+    samples = np.array([float(r.sample_count) for r in recs], dtype=np.float64)
+    total_n = float(samples.sum())
+    mean_decay = float((decay * samples).sum() / total_n) if total_n > 0 else 1.0
+    return np.asarray((1.0 - anchor_weight) * decay + anchor_weight * mean_decay, dtype=np.float64)
+
+
+def _fit_weighted_eb(
+    recs: list[InspectionRecord],
+    weights: Vector,
     fallback: StorageCalibration,
+    eff_fails: Vector | None = None,
 ) -> StorageCalibration:
     prov_n: dict[str, float] = defaultdict(float)
     prov_k: dict[str, float] = defaultdict(float)
     city_n: dict[str, float] = defaultdict(float)
     city_k: dict[str, float] = defaultdict(float)
-    for r, n_i, k_i in zip(recs, samples, eff_fails, strict=True):
+    for idx, (r, w_i) in enumerate(zip(recs, weights, strict=True)):
+        w = float(w_i)
+        n_f = float(r.sample_count)
+        k_raw = float(r.fail_count) if eff_fails is None else float(eff_fails[idx])
+        k_f = min(n_f, max(0.0, k_raw))
         prov = r.adcode[:2]
-        n_f = float(n_i)
-        k_f = float(min(n_f, max(0.0, k_i)))
-        prov_n[prov] += n_f
-        prov_k[prov] += k_f
-        city_n[r.adcode] += n_f
-        city_k[r.adcode] += k_f
+        prov_n[prov] += w * n_f
+        prov_k[prov] += w * k_f
+        city_n[r.adcode] += w * n_f
+        city_k[r.adcode] += w * k_f
     p_nat, k_nat, k_prov, p_posts, c_posts = _fit_eb_from_counts(
         prov_n,
         prov_k,
@@ -831,19 +892,57 @@ def _refit_eb_overlay(
     )
 
 
+def _select_recency_half_life(
+    recs: list[InspectionRecord], fallback: StorageCalibration
+) -> float | None:
+    dates = sorted({r.inspection_date for r in recs})
+    if len(dates) < 4:
+        return None
+    splits = [dates[int(len(dates) * f)] for f in (0.4, 0.6, 0.8)]
+    grid: tuple[float | None, ...] = (None, 180.0, 90.0, 45.0)
+    best_hl: float | None = None
+    best_ll = math.inf
+    for hl in grid:
+        tot_n = 0.0
+        tot_nll = 0.0
+        for idx_s, c_date in enumerate(splits):
+            next_c = splits[idx_s + 1] if idx_s + 1 < len(splits) else dates[-1]
+            tr = [r for r in recs if r.inspection_date <= c_date]
+            va = [r for r in recs if c_date < r.inspection_date <= next_c]
+            if not tr or not va:
+                continue
+            eb = _fit_weighted_eb(tr, _recency_weights(tr, c_date, hl), fallback)
+            for r in va:
+                p = min(1.0 - 1e-6, max(1e-6, lookup_baseline(r.adcode, eb).mean))
+                tot_nll += -(
+                    r.fail_count * math.log(p) + (r.sample_count - r.fail_count) * math.log1p(-p)
+                )
+                tot_n += float(r.sample_count)
+        if tot_n > 0.0:
+            ll = tot_nll / tot_n
+            if ll < best_ll - 1e-7:
+                best_ll = ll
+                best_hl = hl
+    return best_hl
+
+
 def _optimize_event_params(
     recs: list[InspectionRecord],
-    samples: Vector,
-    fails: Vector,
+    w_samples: Vector,
+    w_fails: Vector,
     base_means: Vector,
     terms_by_rec: list[list[_EventTerm]],
     psi_cache: dict[tuple[float, float], list[_PsiRec]],
     prior_media: float,
     init: tuple[float, float, float, float, float, float, float],
     fit_scales: bool,
-) -> tuple[float, float, float, float, float, float, float, Vector]:
-    total_n = float(samples.sum())
+    fit_seasonal: bool,
+) -> tuple[float, float, float, float, float, float, float, Vector, float]:
+    total_wn = float(w_samples.sum())
+    eff_info = max(1.0, min(float(w_fails.sum()), max(0.0, total_wn - float(w_fails.sum()))))
     h_scale, h_power, media_w, shelf_scale, seizure_scale, sin1, cos1 = init
+    if not fit_seasonal:
+        sin1, cos1 = 0.0, 0.0
 
     def get_psi(sh: float, sz: float) -> list[_PsiRec]:
         key = (sh, sz)
@@ -857,7 +956,7 @@ def _optimize_event_params(
     def obj(
         sh: float,
         sz: float,
-        log_hs: float,
+        hs: float,
         hp: float,
         mw: float,
         s1: float,
@@ -866,51 +965,66 @@ def _optimize_event_params(
     ) -> float:
         h_raw = get_h(sh, sz, mw)
         raw_p = np.clip(
-            _storage_raw_probs(recs, base_means, h_raw, math.exp(log_hs), hp, s1, c1),
+            _storage_raw_probs(recs, base_means, h_raw, hs, hp, s1, c1),
             1e-6,
             1.0 - 1e-6,
         )
-        nll = -float((fails * np.log(raw_p) + (samples - fails) * np.log1p(-raw_p)).sum()) / total_n
+        nll = (
+            -float((w_fails * np.log(raw_p) + (w_samples - w_fails) * np.log1p(-raw_p)).sum())
+            / total_wn
+        )
         reg = (
-            1e-4 * (log_hs**2 + (hp - 1.0) ** 2 + 5.0 * (s1**2 + c1**2))
+            (0.5 / max(total_wn, 1.0)) * (hs**2)
+            + 5e-4 * (hp - 1.0) ** 2
             + 5e-4 * (mw - prior_media) ** 2
+            + (15.0 / eff_info) * 1e-3 * (s1**2 + c1**2)
         )
         if penalize_scales:
             reg += 2e-4 * ((sh - 1.0) ** 2 + (sz - 1.0) ** 2)
         return nll + reg
 
-    res_a = minimize(
-        lambda x: obj(
-            shelf_scale,
-            seizure_scale,
-            float(x[0]),
-            float(x[1]),
-            float(x[2]),
-            float(x[3]),
-            float(x[4]),
-            penalize_scales=False,
-        ),
-        x0=np.array([math.log(h_scale), h_power, media_w, sin1, cos1], dtype=np.float64),
-        method="L-BFGS-B",
-        bounds=[(-4.0, 3.0), (0.3, 2.0), (0.0, 1.5), (-1.0, 1.0), (-1.0, 1.0)],
-    )
-    h_scale = float(math.exp(res_a.x[0]))
-    h_power = float(res_a.x[1])
-    media_w = float(res_a.x[2])
-    sin1 = float(res_a.x[3])
-    cos1 = float(res_a.x[4])
-
-    if fit_scales:
-        cur_pen = obj(
-            shelf_scale,
-            seizure_scale,
-            math.log(h_scale),
-            h_power,
-            media_w,
-            sin1,
-            cos1,
-            penalize_scales=True,
+    if fit_seasonal:
+        res_a = minimize(
+            lambda x: obj(
+                shelf_scale,
+                seizure_scale,
+                float(x[0]),
+                float(x[1]),
+                float(x[2]),
+                float(x[3]),
+                float(x[4]),
+                penalize_scales=False,
+            ),
+            x0=np.array([h_scale, h_power, media_w, sin1, cos1], dtype=np.float64),
+            method="L-BFGS-B",
+            bounds=[(0.0, 5.0), (0.3, 2.0), (0.0, 1.5), (-0.6, 0.6), (-0.6, 0.6)],
+            options={"maxiter": 25, "ftol": 1e-7},
         )
+        h_scale, h_power, media_w, sin1, cos1 = (float(v) for v in res_a.x)
+    else:
+        res_a = minimize(
+            lambda x: obj(
+                shelf_scale,
+                seizure_scale,
+                float(x[0]),
+                float(x[1]),
+                float(x[2]),
+                0.0,
+                0.0,
+                penalize_scales=False,
+            ),
+            x0=np.array([h_scale, h_power, media_w], dtype=np.float64),
+            method="L-BFGS-B",
+            bounds=[(0.0, 5.0), (0.3, 2.0), (0.0, 1.5)],
+            options={"maxiter": 25, "ftol": 1e-7},
+        )
+        h_scale, h_power, media_w = (float(v) for v in res_a.x)
+        sin1, cos1 = 0.0, 0.0
+
+    best_obj = obj(
+        shelf_scale, seizure_scale, h_scale, h_power, media_w, sin1, cos1, penalize_scales=True
+    )
+    if fit_scales and h_scale > 1e-5:
         res_b = minimize(
             lambda x: obj(
                 float(x[3]),
@@ -922,19 +1036,14 @@ def _optimize_event_params(
                 cos1,
                 penalize_scales=True,
             ),
-            x0=np.array(
-                [math.log(h_scale), h_power, media_w, shelf_scale, seizure_scale],
-                dtype=np.float64,
-            ),
+            x0=np.array([h_scale, h_power, media_w, shelf_scale, seizure_scale], dtype=np.float64),
             method="L-BFGS-B",
-            bounds=[(-4.0, 3.0), (0.3, 2.0), (0.0, 1.5), (0.25, 4.0), (0.25, 4.0)],
+            bounds=[(0.0, 5.0), (0.3, 2.0), (0.0, 1.5), (0.25, 4.0), (0.25, 4.0)],
+            options={"maxiter": 10, "ftol": 1e-6},
         )
-        if res_b.fun <= cur_pen:
-            h_scale = float(math.exp(res_b.x[0]))
-            h_power = float(res_b.x[1])
-            media_w = float(res_b.x[2])
-            shelf_scale = float(res_b.x[3])
-            seizure_scale = float(res_b.x[4])
+        if float(res_b.fun) <= best_obj:
+            h_scale, h_power, media_w, shelf_scale, seizure_scale = (float(v) for v in res_b.x)
+            best_obj = float(res_b.fun)
 
     return (
         h_scale,
@@ -945,54 +1054,67 @@ def _optimize_event_params(
         sin1,
         cos1,
         get_h(shelf_scale, seizure_scale, media_w),
+        best_obj,
     )
 
 
-def _em_fit_storage(
+def _run_em_start(
     recs: list[InspectionRecord],
     samples: Vector,
     fails: Vector,
+    w_samples: Vector,
+    w_fails: Vector,
+    weights: Vector,
     base_fit: StorageCalibration,
+    init_eb: StorageCalibration,
     terms_by_rec: list[list[_EventTerm]],
     psi_cache: dict[tuple[float, float], list[_PsiRec]],
     prior_media: float,
-    iterations: int = 3,
-    fixed_scales: tuple[float, float] | None = None,
-) -> tuple[StorageCalibration, float, float, float, float, float, float, float, Vector]:
-    total_n = float(samples.sum())
-    init_sh, init_sz = fixed_scales if fixed_scales is not None else (1.0, 1.0)
-    if (init_sh, init_sz) not in psi_cache:
-        psi_cache[init_sh, init_sz] = _psi_for_records(terms_by_rec, init_sh, init_sz)
-    h_init = _hazards_from_psi(psi_cache[init_sh, init_sz], prior_media)
-    q_mask = h_init < 1e-4
-    if float(samples[q_mask].sum()) < max(200.0, 0.20 * total_n):
-        thresh = float(np.quantile(h_init, 0.25))
-        q_mask = h_init <= max(thresh, 1e-4)
-    p_quiet = float(np.clip((fails[q_mask].sum() + 0.5) / (samples[q_mask].sum() + 1.0), 1e-4, 0.5))
-    cur_eb = base_fit.model_copy(
-        update={"national_rate": p_quiet, "province_baselines": {}, "city_baselines": {}}
-    )
-
-    shelf_scale, seizure_scale = init_sh, init_sz
-    h_scale, h_power, media_w, sin1, cos1 = 1.0, 1.0, prior_media, 0.0, 0.0
-    h_cur = h_init
-    for _ in range(iterations):
+    iterations: int,
+    fixed_scales: tuple[float, float] | None,
+    fit_seasonal: bool,
+    init_h_scale: float,
+) -> tuple[StorageCalibration, float, float, float, float, float, float, float, Vector, float]:
+    shelf_scale, seizure_scale = fixed_scales if fixed_scales is not None else (1.0, 1.0)
+    if (shelf_scale, seizure_scale) not in psi_cache:
+        psi_cache[shelf_scale, seizure_scale] = _psi_for_records(
+            terms_by_rec, shelf_scale, seizure_scale
+        )
+    cur_eb = init_eb
+    h_scale, h_power, media_w, sin1, cos1 = init_h_scale, 1.0, prior_media, 0.0, 0.0
+    h_cur = _hazards_from_psi(psi_cache[shelf_scale, seizure_scale], prior_media)
+    best_obj = math.inf
+    for it in range(iterations):
         base_means = np.array(
             [lookup_baseline(r.adcode, cur_eb).mean for r in recs], dtype=np.float64
         )
-        h_scale, h_power, media_w, shelf_scale, seizure_scale, sin1, cos1, h_cur = (
+        h_scale, h_power, media_w, shelf_scale, seizure_scale, sin1, cos1, h_cur, best_obj = (
             _optimize_event_params(
                 recs,
-                samples,
-                fails,
+                w_samples,
+                w_fails,
                 base_means,
                 terms_by_rec,
                 psi_cache,
                 prior_media,
                 (h_scale, h_power, media_w, shelf_scale, seizure_scale, sin1, cos1),
-                fit_scales=fixed_scales is None,
+                fit_scales=fixed_scales is None and it == 0,
+                fit_seasonal=fit_seasonal,
             )
         )
+        if h_scale <= 1e-6:
+            return (
+                base_fit,
+                0.0,
+                1.0,
+                prior_media,
+                1.0,
+                1.0,
+                sin1,
+                cos1,
+                h_cur,
+                best_obj,
+            )
         harmonic = SeasonalHarmonic(sin1=sin1, cos1=cos1)
         s_fac = np.array(
             [seasonal_factor(r.inspection_date, harmonic) for r in recs], dtype=np.float64
@@ -1001,8 +1123,120 @@ def _em_fit_storage(
         h0 = -np.log1p(-base_adj)
         h_ev = h_scale * np.power(np.maximum(0.0, h_cur), h_power)
         k0 = np.clip(fails * (h0 / np.maximum(h0 + h_ev, 1e-9)), 0.0, samples)
-        cur_eb = _refit_eb_overlay(recs, samples, k0, base_fit)
-    return cur_eb, h_scale, h_power, media_w, shelf_scale, seizure_scale, sin1, cos1, h_cur
+        cur_eb = _fit_weighted_eb(recs, weights, base_fit, eff_fails=k0)
+    return (
+        cur_eb,
+        h_scale,
+        h_power,
+        media_w,
+        shelf_scale,
+        seizure_scale,
+        sin1,
+        cos1,
+        h_cur,
+        best_obj,
+    )
+
+
+def _em_fit_storage(
+    recs: list[InspectionRecord],
+    samples: Vector,
+    fails: Vector,
+    weights: Vector,
+    base_fit: StorageCalibration,
+    terms_by_rec: list[list[_EventTerm]],
+    psi_cache: dict[tuple[float, float], list[_PsiRec]],
+    prior_media: float,
+    iterations: int = 4,
+    fixed_scales: tuple[float, float] | None = None,
+    fit_seasonal: bool = False,
+) -> tuple[StorageCalibration, float, float, float, float, float, float, float, Vector]:
+    w_samples = samples * weights
+    w_fails = fails * weights
+    total_wn = float(w_samples.sum())
+    init_sh, init_sz = fixed_scales if fixed_scales is not None else (1.0, 1.0)
+    if (init_sh, init_sz) not in psi_cache:
+        psi_cache[init_sh, init_sz] = _psi_for_records(terms_by_rec, init_sh, init_sz)
+    h_init = _hazards_from_psi(psi_cache[init_sh, init_sz], prior_media)
+
+    best = _run_em_start(
+        recs,
+        samples,
+        fails,
+        w_samples,
+        w_fails,
+        weights,
+        base_fit,
+        base_fit,
+        terms_by_rec,
+        psi_cache,
+        prior_media,
+        iterations=iterations,
+        fixed_scales=fixed_scales,
+        fit_seasonal=fit_seasonal,
+        init_h_scale=0.0,
+    )
+
+    q_mask = h_init < 1e-4
+    if float(w_samples[q_mask].sum()) < max(200.0, 0.25 * total_wn):
+        thresh = float(np.quantile(h_init, 0.25))
+        q_mask = h_init <= max(thresh, 1e-4)
+    q_n = float(w_samples[q_mask].sum())
+    e_n = float(w_samples[~q_mask].sum())
+    if q_n >= max(200.0, 0.20 * total_wn) and e_n >= 50.0:
+        p_quiet = float(np.clip((w_fails[q_mask].sum() + 0.5) / (q_n + 1.0), 1e-4, 0.5))
+        p_exp = float(np.clip((w_fails[~q_mask].sum() + 0.5) / (e_n + 1.0), 1e-4, 0.95))
+        if p_exp > 1.25 * p_quiet:
+            quiet_eb = base_fit.model_copy(
+                update={"national_rate": p_quiet, "province_baselines": {}, "city_baselines": {}}
+            )
+            cand = _run_em_start(
+                recs,
+                samples,
+                fails,
+                w_samples,
+                w_fails,
+                weights,
+                base_fit,
+                quiet_eb,
+                terms_by_rec,
+                psi_cache,
+                prior_media,
+                iterations=iterations,
+                fixed_scales=fixed_scales,
+                fit_seasonal=fit_seasonal,
+                init_h_scale=0.5,
+            )
+            if cand[-1] < best[-1] - 1e-9:
+                best = cand
+
+    cur_eb, h_scale, h_power, media_w, shelf_scale, seizure_scale, sin1, cos1, h_cur = best[:9]
+    if h_scale > 1e-6 and total_wn > 0.0:
+        null_base = np.array(
+            [lookup_baseline(r.adcode, base_fit).mean for r in recs], dtype=np.float64
+        )
+        null_p = np.clip(null_base, 1e-6, 1.0 - 1e-6)
+        null_nll = (
+            -float((w_fails * np.log(null_p) + (w_samples - w_fails) * np.log1p(-null_p)).sum())
+            / total_wn
+        )
+        cand_base = np.array(
+            [lookup_baseline(r.adcode, cur_eb).mean for r in recs], dtype=np.float64
+        )
+        cand_p = np.clip(
+            _storage_raw_probs(recs, cand_base, h_cur, h_scale, h_power, sin1, cos1),
+            1e-6,
+            1.0 - 1e-6,
+        )
+        cand_nll = (
+            -float((w_fails * np.log(cand_p) + (w_samples - w_fails) * np.log1p(-cand_p)).sum())
+            / total_wn
+        )
+        eff_info = max(2.0, min(float(w_fails.sum()), max(0.0, total_wn - float(w_fails.sum()))))
+        bic_margin = (3.0 * math.log(eff_info)) / (2.0 * max(total_wn, 1.0))
+        if cand_nll > null_nll - bic_margin:
+            return base_fit, 0.0, 1.0, prior_media, 1.0, 1.0, 0.0, 0.0, h_init
+    return best[:9]
 
 
 def _fit_single_storage(
@@ -1013,9 +1247,17 @@ def _fit_single_storage(
     network: Network,
     params: Parameters,
 ) -> StorageCalibration:
+    ref_date = max(r.inspection_date for r in recs)
+    half_life = _select_recency_half_life(recs, base_fit)
+    weights = _recency_weights(recs, ref_date, half_life)
+    eb_fit = _fit_weighted_eb(recs, weights, base_fit) if half_life is not None else base_fit
+
     samples = np.array([r.sample_count for r in recs], dtype=np.float64)
     fails = np.array([r.fail_count for r in recs], dtype=np.float64)
-    total_n = float(samples.sum())
+    total_fails = float(fails.sum())
+    unique_dates = sorted({r.inspection_date for r in recs})
+    span_days = (unique_dates[-1] - unique_dates[0]).days if len(unique_dates) >= 2 else 0
+    fit_seasonal = span_days >= 240 and total_fails >= 30.0
     prior_media = params.media_coverage.prior_elasticity
     terms_by_rec = _prepare_terms(recs, storage, events, network, params)
     psi_cache: dict[tuple[float, float], list[_PsiRec]] = {
@@ -1024,24 +1266,22 @@ def _fit_single_storage(
     h_default = _hazards_from_psi(psi_cache[1.0, 1.0], prior_media)
 
     if float(h_default.max()) > 0.0:
-        cur_eb, h_scale, h_power, media_w, shelf_scale, seizure_scale, sin1, cos1, h_final = (
+        cur_eb, h_scale, h_power, media_w, shelf_scale, seizure_scale, sin1, cos1, _ = (
             _em_fit_storage(
                 recs,
                 samples,
                 fails,
-                base_fit,
+                weights,
+                eb_fit,
                 terms_by_rec,
                 psi_cache,
                 prior_media,
-                iterations=3,
+                iterations=4,
                 fixed_scales=None,
+                fit_seasonal=fit_seasonal,
             )
         )
-        base_means = np.array(
-            [lookup_baseline(r.adcode, cur_eb).mean for r in recs], dtype=np.float64
-        )
-        unique_dates = sorted({r.inspection_date for r in recs})
-        if len(unique_dates) >= 6 and total_n >= 200.0:
+        if len(unique_dates) >= 9 and total_fails >= 25.0 and h_scale > 1e-5:
             oof_raw_probs = np.zeros(len(recs), dtype=np.float64)
             full_psi = psi_cache[shelf_scale, seizure_scale]
             date_blocks = [set(arr) for arr in np.array_split(np.array(unique_dates), 3)]
@@ -1055,18 +1295,22 @@ def _fit_single_storage(
                 tr_psi_cache: dict[tuple[float, float], list[_PsiRec]] = {
                     (shelf_scale, seizure_scale): [full_psi[i] for i in tr_idx]
                 }
+                tr_weights = weights[tr_idx]
+                tr_base = _fit_weighted_eb(tr_recs, tr_weights, base_fit)
                 val_recs = [recs[i] for i in val_idx]
                 val_psi = [full_psi[i] for i in val_idx]
                 tr_eb, tr_hs, tr_hp, tr_mw, _, _, tr_s1, tr_c1, _ = _em_fit_storage(
                     tr_recs,
                     samples[tr_idx],
                     fails[tr_idx],
-                    base_fit,
+                    tr_weights,
+                    tr_base,
                     tr_terms,
                     tr_psi_cache,
                     prior_media,
-                    iterations=2,
+                    iterations=3,
                     fixed_scales=(shelf_scale, seizure_scale),
+                    fit_seasonal=fit_seasonal,
                 )
                 val_base = np.array(
                     [lookup_baseline(r.adcode, tr_eb).mean for r in val_recs], dtype=np.float64
@@ -1077,47 +1321,59 @@ def _fit_single_storage(
                 )
             beta_map = fit_beta_calibration(oof_raw_probs, samples, fails)
         else:
-            raw_probs = _storage_raw_probs(recs, base_means, h_final, h_scale, h_power, sin1, cos1)
-            beta_map = fit_beta_calibration(raw_probs, samples, fails)
+            beta_map = BetaCalibratorParams()
     else:
-        cur_eb = base_fit
-        base_means = np.array(
-            [lookup_baseline(r.adcode, cur_eb).mean for r in recs], dtype=np.float64
-        )
-
-        def seasonal_nll(x: Vector) -> float:
-            raw_p = np.clip(
-                _storage_raw_probs(recs, base_means, h_default, 1.0, 1.0, float(x[0]), float(x[1])),
-                1e-6,
-                1.0 - 1e-6,
-            )
-            nll = (
-                -float((fails * np.log(raw_p) + (samples - fails) * np.log1p(-raw_p)).sum())
-                / total_n
-            )
-            return nll + 5e-4 * (float(x[0]) ** 2 + float(x[1]) ** 2)
-
-        res_s = minimize(
-            seasonal_nll,
-            x0=np.array([0.0, 0.0], dtype=np.float64),
-            method="L-BFGS-B",
-            bounds=[(-1.0, 1.0), (-1.0, 1.0)],
-        )
+        cur_eb = eb_fit
         h_scale, h_power, media_w, shelf_scale, seizure_scale = (
-            1.0,
+            0.0,
             1.0,
             prior_media,
             1.0,
             1.0,
         )
-        sin1, cos1 = float(res_s.x[0]), float(res_s.x[1])
-        raw_probs = _storage_raw_probs(recs, base_means, h_default, 1.0, 1.0, sin1, cos1)
-        beta_map = fit_beta_calibration(raw_probs, samples, fails)
+        if fit_seasonal:
+            w_samples = samples * weights
+            w_fails = fails * weights
+            total_wn = float(w_samples.sum())
+            eff_info = max(
+                1.0, min(float(w_fails.sum()), max(0.0, total_wn - float(w_fails.sum())))
+            )
+            base_means = np.array(
+                [lookup_baseline(r.adcode, cur_eb).mean for r in recs], dtype=np.float64
+            )
+
+            def seasonal_nll(x: Vector) -> float:
+                raw_p = np.clip(
+                    _storage_raw_probs(
+                        recs, base_means, h_default, 0.0, 1.0, float(x[0]), float(x[1])
+                    ),
+                    1e-6,
+                    1.0 - 1e-6,
+                )
+                nll = (
+                    -float(
+                        (w_fails * np.log(raw_p) + (w_samples - w_fails) * np.log1p(-raw_p)).sum()
+                    )
+                    / total_wn
+                )
+                return nll + (15.0 / eff_info) * 1e-3 * (float(x[0]) ** 2 + float(x[1]) ** 2)
+
+            res_s = minimize(
+                seasonal_nll,
+                x0=np.array([0.0, 0.0], dtype=np.float64),
+                method="L-BFGS-B",
+                bounds=[(-0.6, 0.6), (-0.6, 0.6)],
+            )
+            sin1, cos1 = float(res_s.x[0]), float(res_s.x[1])
+        else:
+            sin1, cos1 = 0.0, 0.0
+        beta_map = BetaCalibratorParams()
 
     return StorageCalibration(
         national_rate=cur_eb.national_rate,
         province_strength=cur_eb.province_strength,
         city_strength=cur_eb.city_strength,
+        baseline_half_life_days=half_life,
         event_hazard_scale=h_scale,
         event_hazard_power=h_power,
         media_hazard_weight=media_w,

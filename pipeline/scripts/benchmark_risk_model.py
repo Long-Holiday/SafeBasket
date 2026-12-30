@@ -30,6 +30,7 @@ from safebasket.contracts.reference import (
 )
 from safebasket.model.calibration import (
     _estimate_outbound,
+    _outbound_reach_matrix,
     _predict_inspections,
     _predict_uncalibrated_physics,
     _prepare_terms,
@@ -53,6 +54,9 @@ type Vector = NDArray[np.float64]
 def _legacy_parameters(current: Parameters) -> Parameters:
     return current.model_copy(
         update={
+            "flow_dest_exp": 0.50,
+            "flow_radiation_mix": 0.30,
+            "flow_distance_power": 0.0,
             "diffusion_exponent": 1.0,
             "spill_volume_exp": 0.0,
             "seizure_volume_exp": 0.0,
@@ -222,17 +226,20 @@ def _evaluate_real_logistics(
     logistics: list[LogisticsFlowRecord],
     cities: dict[str, City],
     edges: list[Edge],
-    params: Parameters,
+    current_params: Parameters,
+    legacy_params: Parameters,
 ) -> dict[str, Any]:
     if not logistics:
         return {"overall": None, "by_storage": {}}
-    base_net = Network(cities, edges, params)
-    hyper, _, _ = calibrate_logistics(logistics, cities, edges, params)
+    base_net = Network(cities, edges, current_params)
+    leg_net = Network(cities, edges, legacy_params)
+    edge_set = {(e.source, e.target) for e in edges}
+    hyper, _, _ = calibrate_logistics(logistics, cities, edges, current_params)
     by_storage: dict[str, Any] = {}
     tot_vol = 0.0
-    tot_grav = 0.0
-    tot_def = 0.0
-    tot_cal = 0.0
+    tot_leg_dir = tot_cur_dir = 0.0
+    tot_dir_vol = 0.0
+    tot_leg_mh = tot_cur_mh = tot_cal_mh = 0.0
 
     for storage in STORAGES:
         obs_pairs: dict[tuple[str, str], float] = defaultdict(float)
@@ -246,17 +253,41 @@ def _evaluate_real_logistics(
         if not obs_pairs:
             continue
         obs_by_origin: dict[int, list[tuple[int, float]]] = defaultdict(list)
+        obs_direct: dict[int, list[tuple[int, float]]] = defaultdict(list)
+        dir_vol = 0.0
         for (src, dst), vol in obs_pairs.items():
-            obs_by_origin[base_net.index[src]].append((base_net.index[dst], vol))
+            i, j = base_net.index[src], base_net.index[dst]
+            obs_by_origin[i].append((j, vol))
+            if (src, dst) in edge_set:
+                obs_direct[i].append((j, vol))
+                dir_vol += vol
         vol_sum = sum(obs_pairs.values())
         mix, r_scale, p_tons = hyper[storage]
 
-        grav_mat = _prior_flow_matrix(storage, cities, edges, params, {}, 0.0, 1.0, base_net)
-        def_mat = _prior_flow_matrix(
-            storage, cities, edges, params, {}, params.flow_radiation_mix, 1.0, base_net
+        leg_mat = _prior_flow_matrix(
+            storage,
+            cities,
+            edges,
+            legacy_params,
+            {},
+            legacy_params.flow_radiation_mix,
+            1.0,
+            leg_net,
         )
-        grav_kl = _weighted_kl(grav_mat, obs_by_origin)
-        def_kl = _weighted_kl(def_mat, obs_by_origin)
+        cur_mat = _prior_flow_matrix(
+            storage,
+            cities,
+            edges,
+            current_params,
+            {},
+            current_params.flow_radiation_mix,
+            1.0,
+            base_net,
+        )
+        leg_dir_kl = _weighted_kl(leg_mat, obs_direct) if dir_vol > 0 else 0.0
+        cur_dir_kl = _weighted_kl(cur_mat, obs_direct) if dir_vol > 0 else 0.0
+        leg_mh_kl = _weighted_kl(_outbound_reach_matrix(leg_mat, leg_net.eta), obs_by_origin)
+        cur_mh_kl = _weighted_kl(_outbound_reach_matrix(cur_mat, base_net.eta), obs_by_origin)
 
         origins = sorted(obs_by_origin)
         n_folds = min(4, len(origins))
@@ -267,23 +298,26 @@ def _evaluate_real_logistics(
                 train_pairs = {
                     (s, d): v for (s, d), v in obs_pairs.items() if base_net.index[s] not in holdout
                 }
-                fold_out = _estimate_outbound(train_pairs, cities, params, edges, storage)
+                fold_out = _estimate_outbound(train_pairs, cities, current_params, edges, storage)
                 cal_mat = _prior_flow_matrix(
-                    storage, cities, edges, params, fold_out, mix, r_scale, base_net
+                    storage, cities, edges, current_params, fold_out, mix, r_scale, base_net
                 )
                 test_obs = {i: obs_by_origin[i] for i in holdout}
-                cal_kl_sum += _weighted_kl(cal_mat, test_obs)
-            cal_kl = cal_kl_sum / len(origin_folds)
+                cal_kl_sum += _weighted_kl(_outbound_reach_matrix(cal_mat, base_net.eta), test_obs)
+            cal_mh_kl = cal_kl_sum / len(origin_folds)
         else:
-            cal_kl = def_kl
+            cal_mh_kl = cur_mh_kl
 
         by_storage[storage] = {
             "edges": len(obs_pairs),
             "batches": int(round(vol_sum)),
-            "gravity_only_kl": round(grav_kl, 5),
-            "default_hybrid_kl": round(def_kl, 5),
-            "calibrated_hybrid_cv_kl": round(cal_kl, 5),
-            "default_vs_gravity_delta": round(def_kl - grav_kl, 5),
+            "direct_edge_share": round(dir_vol / vol_sum, 4) if vol_sum > 0 else 0.0,
+            "legacy_direct_kl": round(leg_dir_kl, 5),
+            "current_direct_kl": round(cur_dir_kl, 5),
+            "legacy_multihop_kl": round(leg_mh_kl, 5),
+            "current_multihop_kl": round(cur_mh_kl, 5),
+            "calibrated_multihop_cv_kl": round(cal_mh_kl, 5),
+            "current_vs_legacy_multihop_delta": round(cur_mh_kl - leg_mh_kl, 5),
             "selected_hyper": {
                 "flow_radiation_mix": mix,
                 "radius_scale": r_scale,
@@ -291,18 +325,24 @@ def _evaluate_real_logistics(
             },
         }
         tot_vol += vol_sum
-        tot_grav += grav_kl * vol_sum
-        tot_def += def_kl * vol_sum
-        tot_cal += cal_kl * vol_sum
+        tot_dir_vol += dir_vol
+        tot_leg_dir += leg_dir_kl * dir_vol
+        tot_cur_dir += cur_dir_kl * dir_vol
+        tot_leg_mh += leg_mh_kl * vol_sum
+        tot_cur_mh += cur_mh_kl * vol_sum
+        tot_cal_mh += cal_mh_kl * vol_sum
 
     overall = (
         {
             "total_batches": int(round(tot_vol)),
-            "gravity_only_kl": round(tot_grav / tot_vol, 5),
-            "default_hybrid_kl": round(tot_def / tot_vol, 5),
-            "calibrated_hybrid_cv_kl": round(tot_cal / tot_vol, 5),
-            "default_vs_gravity_delta": round((tot_def - tot_grav) / tot_vol, 5),
-            "calibrated_vs_gravity_delta": round((tot_cal - tot_grav) / tot_vol, 5),
+            "direct_edge_share": round(tot_dir_vol / tot_vol, 4),
+            "legacy_direct_kl": round(tot_leg_dir / tot_dir_vol, 5) if tot_dir_vol > 0 else None,
+            "current_direct_kl": round(tot_cur_dir / tot_dir_vol, 5) if tot_dir_vol > 0 else None,
+            "legacy_multihop_kl": round(tot_leg_mh / tot_vol, 5),
+            "current_multihop_kl": round(tot_cur_mh / tot_vol, 5),
+            "calibrated_multihop_cv_kl": round(tot_cal_mh / tot_vol, 5),
+            "current_vs_legacy_multihop_delta": round((tot_cur_mh - tot_leg_mh) / tot_vol, 5),
+            "calibrated_vs_legacy_multihop_delta": round((tot_cal_mh - tot_leg_mh) / tot_vol, 5),
         }
         if tot_vol > 0
         else None
@@ -392,6 +432,9 @@ def _evaluate_real_cv(
         if not train_insp or not test_insp:
             continue
         train_events = as_of_events(events, cutoff)
+        fold_logistics = [
+            r for r in logistics if r.observed_date is None or r.observed_date <= cutoff
+        ]
         leg_cal = fit_calibration(
             train_events,
             train_insp,
@@ -418,7 +461,7 @@ def _evaluate_real_cv(
             cities,
             edges,
             current_params,
-            logistics=logistics,
+            logistics=fold_logistics or None,
             fitted_at=cutoff,
             data_source_note="real_cv_current_logistics",
         )
@@ -595,7 +638,9 @@ def run_real_benchmark(dataset_dir: Path, folds: int = 4) -> dict[str, Any]:
     cities, edges, current_params = reference(ROOT / "data_ref")
     legacy_params = _legacy_parameters(current_params)
     events, inspections, logistics, manifest = load_real_dataset(dataset_dir)
-    logistics_report = _evaluate_real_logistics(logistics, cities, edges, current_params)
+    logistics_report = _evaluate_real_logistics(
+        logistics, cities, edges, current_params, legacy_params
+    )
     cv_report = _evaluate_real_cv(
         events, inspections, logistics, cities, edges, current_params, legacy_params, folds=folds
     )

@@ -27,6 +27,7 @@ class LogisticsFlowRecord(Contract):
     storage: Storage
     volume_tons: PositiveFloat
     mean_transit_days: PositiveFloat | None = None
+    observed_date: date | None = None
 
     @model_validator(mode="after")
     def distinct_endpoints(self) -> Self:
@@ -59,7 +60,8 @@ class StorageCalibration(Contract):
     national_rate: Unit
     province_strength: PositiveFloat
     city_strength: PositiveFloat
-    event_hazard_scale: PositiveFloat = 1.0
+    baseline_half_life_days: PositiveFloat | None = None
+    event_hazard_scale: float = Field(default=1.0, ge=0.0)
     event_hazard_power: float = Field(default=1.0, gt=0, le=2.0)
     media_hazard_weight: float = Field(default=0.22, ge=0.0, le=1.5)
     radius_scale: float = Field(default=1.0, ge=0.25, le=4.0)

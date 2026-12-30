@@ -551,3 +551,117 @@ def test_real_inspection_dataset_integrity_and_benchmark(refs):
     h_cur = _record_hazards(sample_recs, events, cities, edges, current_params)
     assert int(((h_leg > 0.0) | (h_cur > 0.0)).sum()) > 0
     assert np.all(np.isfinite(h_leg)) and np.all(np.isfinite(h_cur))
+
+
+def test_null_signal_shrinks_event_hazard_to_zero_and_guards_partial_year_seasonality(refs):
+    cities, edges, params = refs
+    start = date(2026, 3, 1)
+    events = [
+        activate(
+            Report(
+                title_concise=f"无关事件{i}",
+                incident_date=start + timedelta(days=i * 15),
+                exposure_or_seizure_date=start + timedelta(days=i * 15 + 2),
+                is_seized_or_recalled=True,
+                foods=[Food(name="冻猪肉", mention="冻猪肉", storage="frozen")],
+                hazard_type="pathogen",
+                hazard_severity=4,
+                supply_chain_level="L3",
+                origin_location=cities["230100" if i % 2 == 0 else "410100"].location(),
+                explicit_destinations=[],
+                involved_volume_kg=40_000.0,
+                volume_tier="large_10t_to_100t",
+                plain_summary_for_elderly="测试。",
+                confidence=0.9,
+                media_sources=[
+                    Source(
+                        media="央视新闻",
+                        url=f"https://example.org/null/{i}",
+                        published_at=start + timedelta(days=i * 15),
+                    )
+                ],
+            )
+        )
+        for i in range(10)
+    ]
+    inspections: list[InspectionRecord] = []
+    for week in range(20):
+        day = start + timedelta(days=week * 7)
+        for code, n_samp, fails in (("230100", 200, 1), ("410100", 200, 4), ("500000", 200, 1)):
+            inspections.append(
+                InspectionRecord(
+                    inspection_date=day,
+                    adcode=code,
+                    storage="frozen",
+                    sample_count=n_samp,
+                    fail_count=fails,
+                )
+            )
+    cal = fit_calibration(events, inspections, cities, edges, params).storages["frozen"]
+    assert cal.event_hazard_scale < 1e-4
+    assert cal.seasonal.sin1 == 0.0 and cal.seasonal.cos1 == 0.0
+
+
+def test_real_od_powerlaw_gravity_beats_legacy_multihop_kl(refs):
+    import sys
+    from collections import defaultdict
+    from pathlib import Path
+
+    scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from benchmark_risk_model import _legacy_parameters, load_real_dataset
+
+    from safebasket.cli import ROOT
+    from safebasket.model.calibration import _outbound_reach_matrix
+
+    cities, edges, current_params = refs
+    legacy_params = _legacy_parameters(current_params)
+    _, _, logistics, _ = load_real_dataset(ROOT / "data_ref/real_inspections")
+
+    cur_net = Network(cities, edges, current_params)
+    leg_net = Network(cities, edges, legacy_params)
+    tot_vol = 0.0
+    cur_num = 0.0
+    leg_num = 0.0
+    for storage in ("chilled", "frozen", "perishable", "durable", "live", "ambient"):
+        obs_by_origin: dict[int, list[tuple[int, float]]] = defaultdict(list)
+        s_vol = 0.0
+        for rec in logistics:
+            if (
+                rec.storage == storage
+                and rec.origin_adcode in cities
+                and rec.target_adcode in cities
+            ):
+                obs_by_origin[cur_net.index[rec.origin_adcode]].append(
+                    (cur_net.index[rec.target_adcode], rec.volume_tons)
+                )
+                s_vol += rec.volume_tons
+        if s_vol <= 0.0:
+            continue
+        cur_mat = _prior_flow_matrix(
+            storage,
+            cities,
+            edges,
+            current_params,
+            {},
+            current_params.flow_radiation_mix,
+            1.0,
+            cur_net,
+        )
+        leg_mat = _prior_flow_matrix(
+            storage,
+            cities,
+            edges,
+            legacy_params,
+            {},
+            legacy_params.flow_radiation_mix,
+            1.0,
+            leg_net,
+        )
+        cur_num += s_vol * _weighted_kl(_outbound_reach_matrix(cur_mat, cur_net.eta), obs_by_origin)
+        leg_num += s_vol * _weighted_kl(_outbound_reach_matrix(leg_mat, leg_net.eta), obs_by_origin)
+        tot_vol += s_vol
+
+    assert tot_vol > 0.0
+    assert (cur_num / tot_vol) < (leg_num / tot_vol) - 0.2
