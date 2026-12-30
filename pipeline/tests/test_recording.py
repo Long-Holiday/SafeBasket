@@ -12,7 +12,15 @@ from safebasket.pipeline import run
 from safebasket.state.repository import FileStore
 
 
-def test_record_replays_raw_retries_without_network_or_budget(tmp_path, now, monkeypatch, alert):
+@pytest.mark.parametrize(
+    ("finish_reason", "repair_roles"),
+    [("stop", ["system", "user", "assistant", "user"]), ("length", ["system", "user"])],
+)
+def test_record_replays_raw_retries_without_network_or_budget(
+    tmp_path, now, monkeypatch, alert, finish_reason, repair_roles
+):
+    truncated = alert.model_copy(update={"title_concise": "截断的回答不得采用"})
+    rejected = "{}" if finish_reason == "stop" else truncated.model_dump_json()
     directory = tmp_path / "sample"
     rss = """<rss version="2.0"><channel><item>
     <title>哈尔滨冷库查获过期猪肉 - 新华社</title><source url="https://example.org">新华社</source>
@@ -37,9 +45,9 @@ def test_record_replays_raw_retries_without_network_or_budget(tmp_path, now, mon
                         "index": 0,
                         "message": {
                             "role": "assistant",
-                            "content": "{}" if len(calls) == 1 else alert.model_dump_json(),
+                            "content": rejected if len(calls) == 1 else alert.model_dump_json(),
                         },
-                        "finish_reason": "stop",
+                        "finish_reason": finish_reason if len(calls) == 1 else "stop",
                     }
                 ],
                 "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
@@ -62,8 +70,14 @@ def test_record_replays_raw_retries_without_network_or_budget(tmp_path, now, mon
     log = directory / "llm.jsonl"
     raw = log.read_text()
     first, second = map(json.loads, raw.splitlines())
-    assert first["response"]["choices"][0]["message"]["content"] == "{}"
-    assert second["request"]["messages"][0]["content"] == SYSTEM
+    assert first["response"]["choices"][0]["message"]["content"] == rejected
+    initial, repair = first["request"]["messages"], second["request"]["messages"]
+    assert repair[0]["content"] == SYSTEM
+    assert [m["role"] for m in repair] == repair_roles
+    assert repair[1]["content"].startswith(initial[1]["content"])
+    assert "修正以下问题" in repair[-1]["content"]
+    assert [m["content"] for m in repair[2:-1]] == [rejected] * (len(repair) == 4)
+    assert ("截断" in repair[-1]["content"]) == (finish_reason == "length")
     assert (
         json.loads((directory / "reports.json").read_text())[0]["title_concise"]
         == alert.title_concise

@@ -518,8 +518,8 @@ def test_refused_article_never_blocks_the_queue_unless_nothing_is_answered(
 def test_known_foods_are_offered_to_the_llm_and_reused(monkeypatch, refs, alert, article, now):
     sent = []
 
-    def answer(_, message, key):
-        sent.append(json.loads(message)["known_foods"])
+    def answer(_, messages, key):
+        sent.append(json.loads(messages[1]["content"])["known_foods"])
         return alert.model_dump_json()
 
     monkeypatch.setattr(DeepSeek, "request", answer)

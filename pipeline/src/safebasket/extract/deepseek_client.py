@@ -29,6 +29,7 @@ from .evidence import (
 
 if TYPE_CHECKING:
     from openai import OpenAI
+    from openai.types.chat import ChatCompletionMessageParam
 
 
 class ExtractionResult(RootModel[Alert | Rejected]):
@@ -217,6 +218,39 @@ class Refused(Exception):
     pass
 
 
+class Truncated(ValueError):
+    pass
+
+
+def completion_text(completion: Mapping[str, Any]) -> str:
+    choices = completion.get("choices")
+    if not choices:
+        return ""
+    if choices[0].get("finish_reason") == "length":
+        raise Truncated("输出超出长度上限被截断，标题和摘要各压缩到一句并去掉重复条目")
+    return choices[0]["message"]["content"] or ""
+
+
+def problems(exc: ValueError) -> list[str]:
+    if isinstance(exc, ValidationError):
+        return [f"{e['loc']}: {e['msg']}" for e in exc.errors()[:5]]
+    return [str(exc)]
+
+
+def conversation(
+    prompt: str, answer: str = "", correction: str = ""
+) -> list[ChatCompletionMessageParam]:
+    system: ChatCompletionMessageParam = {"role": "system", "content": SYSTEM}
+    if not answer:
+        return [system, {"role": "user", "content": prompt + correction}]
+    return [
+        system,
+        {"role": "user", "content": prompt},
+        {"role": "assistant", "content": answer},
+        {"role": "user", "content": correction.lstrip()},
+    ]
+
+
 class DeepSeek:
     def __init__(
         self,
@@ -242,11 +276,11 @@ class DeepSeek:
         self.next_request = 0.0
         self.failures = 0
 
-    def request(self, message: str, key: str) -> str:
+    def request(self, messages: list[ChatCompletionMessageParam], key: str) -> str:
         from openai import APIConnectionError, APIStatusError, BadRequestError, OpenAIError
 
         reserve = (
-            len((SYSTEM + message).encode()) + 128
+            sum(len(str(m["content"]).encode()) for m in messages) + 128
         ) * 2.0 / 1e6 + MAX_OUTPUT_TOKENS * 8.0 / 1e6
         for attempt in range(4):
             if self.remaining <= 0 or self.spent + reserve > self.daily_cny or self.failures >= 3:
@@ -262,10 +296,7 @@ class DeepSeek:
                     extra_body={"thinking": {"type": "disabled"}},
                     max_tokens=MAX_OUTPUT_TOKENS,
                     response_format={"type": "json_object"},
-                    messages=[
-                        {"role": "system", "content": SYSTEM},
-                        {"role": "user", "content": message},
-                    ],
+                    messages=messages,
                 )
                 if self.record:
                     self.record(key, response.http_request.content, response.content)
@@ -296,13 +327,13 @@ class DeepSeek:
                 self.spent += (
                     usage.prompt_tokens * 2.0 + usage.completion_tokens * 8.0
                 ) / 1e6 - reserve
-            return (answer.choices[0].message.content or "") if answer.choices else ""
+            return completion_text(answer.model_dump())
         raise Unavailable("Retries exhausted")
 
     def extract(
         self, article: Article, today: date, known: Mapping[str, Storage]
     ) -> list[Incident]:
-        message = json.dumps(
+        prompt = json.dumps(
             {
                 "title": article.title,
                 "text": article.body or article.snippet,
@@ -313,19 +344,16 @@ class DeepSeek:
             },
             ensure_ascii=False,
         )
+        messages = conversation(prompt)
         for attempt in range(2):
+            answer = ""
             try:
-                return parse_result(
-                    self.request(message, article.source.key), article, today, self.cities, known
-                )
+                answer = self.request(messages, article.source.key)
+                return parse_result(answer, article, today, self.cities, known)
             except ValueError as exc:
-                fields = (
-                    [f"{e['loc']}: {e['msg']}" for e in exc.errors()[:5]]
-                    if isinstance(exc, ValidationError)
-                    else [str(exc)]
-                )
+                found = problems(exc)
                 logger.warning(
-                    "Invalid extraction %s attempt %s: %s", article.source.key, attempt + 1, fields
+                    "Invalid extraction %s attempt %s: %s", article.source.key, attempt + 1, found
                 )
-                message += f"\n修正以下字段后返回完整 JSON: {fields}"
+                messages = conversation(prompt, answer, f"\n修正以下问题后返回完整 JSON: {found}")
         raise InvalidExtraction("Repeated invalid JSON")

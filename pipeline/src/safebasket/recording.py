@@ -11,7 +11,13 @@ from pydantic import AwareDatetime
 
 from .contracts.event import Article, Incident
 from .contracts.reference import City, Contract, Storage
-from .extract.deepseek_client import InvalidExtraction, Refused, Unavailable, parse_result
+from .extract.deepseek_client import (
+    InvalidExtraction,
+    Refused,
+    Unavailable,
+    completion_text,
+    parse_result,
+)
 from .ingest.feed import parse_rss
 from .state.repository import Snapshot
 
@@ -106,7 +112,7 @@ class Replay:
         if not attempts:
             raise Unavailable(f"No recorded response for {article.source.key}")
         for attempt in attempts:
-            message = attempt["request"]["messages"][-1]["content"]
+            message = attempt["request"]["messages"][1]["content"]
             sent = json.loads(message.partition("\n")[0])
             if (
                 sent["title"] != article.title
@@ -120,10 +126,8 @@ class Replay:
             if "error" in answer:
                 raise Refused(str(answer["error"]))
             self.tokens += (answer.get("usage") or {}).get("total_tokens", 0)
-            choices = answer["choices"]
-            content = choices[0]["message"]["content"] if choices else ""
             try:
-                return parse_result(content or "", article, today, self.cities, known)
+                return parse_result(completion_text(answer), article, today, self.cities, known)
             except ValueError:
                 continue
         raise InvalidExtraction("No valid recorded response")
