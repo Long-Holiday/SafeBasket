@@ -75,7 +75,7 @@ flowchart LR
 2. **扩散**：用公路、铁路的里程与时间和真实跨城批次拟合引力模型，估计货物可能流向哪些城市、几天到达。
 3. **计分**：按到达、在售、退出三种状态计算每日信号，合并多个事件后得到 0–100 分。
 
-模型假设、参考文献、回测结果和已知局限见[后端文档](pipeline/README.md#数学假设校准与验证)。
+模型假设、参考文献、回测结果和已知局限见[风险模型文档](docs/model.md)。
 
 ## 快速开始
 
@@ -126,23 +126,21 @@ SafeBasket
 ├── pipeline/    Python 后端：采集、抽取、风险模型、数据发布
 ├── web/         React 前端：城市结论、走势、全国地图
 ├── data_ref/    城市、货运、抽检等参考数据和模型参数
+├── docs/        模型、抽取和运维文档
 ├── demo/        界面截图
 └── .github/     自动检查、定时更新与部署
 ```
 
+## 文档
+
+- [风险模型](docs/model.md)：假设、校准、回测和局限
+- [新闻抽取与评估](docs/extraction.md)：食材识别、事件归并、录制和回放
+- [数据契约与运维](docs/operations.md)：产物格式、状态文件和自动部署
+- [后端](pipeline/README.md) · [前端](web/README.md) · [参考数据](data_ref/README.md)
+
 ## 参与贡献
 
-欢迎提交 [Issue](https://github.com/Long-Holiday/SafeBasket/issues) 和 Pull Request。漏报、误报请附上新闻链接。提交代码前请运行：
-
-```sh
-cd pipeline
-uv run ruff check && uv run ruff format --check && uv run mypy && uv run lint-imports && uv run pytest -q
-
-cd ../web
-npm run lint && npm test && npm run build && npm run e2e
-```
-
-首次运行 `npm run e2e` 前，需执行 `npx playwright install chromium-headless-shell`。
+欢迎提交 [Issue](https://github.com/Long-Holiday/SafeBasket/issues/new/choose) 和 Pull Request，开发与检查步骤见[贡献指南](CONTRIBUTING.md)。漏报、误报请附上新闻链接。安全漏洞请按[安全策略](SECURITY.md)报告。
 
 ## 数据来源与许可
 

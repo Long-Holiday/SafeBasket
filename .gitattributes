@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.png binary
+*.lock linguist-generated
+package-lock.json linguist-generated
+data_ref/** linguist-vendored
+web/src/shared/geo/*.json linguist-generated

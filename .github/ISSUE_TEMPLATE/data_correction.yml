@@ -1,0 +1,31 @@
+name: 数据纠错
+description: 报告漏报、误报，或城市、食材、日期错误
+title: "[数据] "
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 问题类型
+      options: [漏报事件, 误报事件, 城市或流向有误, 食材有误, 日期或处置情况有误, 其他]
+    validations:
+      required: true
+  - type: input
+    id: place
+    attributes:
+      label: 城市和食材
+      placeholder: 哈尔滨，猪肉
+    validations:
+      required: true
+  - type: textarea
+    id: sources
+    attributes:
+      label: 新闻或通报链接
+      description: 每行一个，优先提供监管部门通报。
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: 页面现在的显示和正确内容
+    validations:
+      required: true

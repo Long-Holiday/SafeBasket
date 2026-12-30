@@ -1,0 +1,28 @@
+name: 程序问题
+description: 报告页面、数据流程或部署中的错误
+title: "[Bug] "
+body:
+  - type: textarea
+    id: actual
+    attributes:
+      label: 问题描述
+      description: 实际发生了什么，原本应该怎样。可附截图。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 环境
+      placeholder: 浏览器和版本，或操作系统、Python 和 Node 版本
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志
+      description: 请先删除密钥等敏感信息。
+      render: text
