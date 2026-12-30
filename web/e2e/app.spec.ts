@@ -1,8 +1,14 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 
+const styleUrl = "https://mapstyle.qpic.cn/fileupdate/jsauto/style";
+
 async function openWithMap(page: Page) {
-  await page.addInitScript(() => {
+  await page.route(styleUrl, (route) => route.fulfill({
+    headers: { "Access-Control-Allow-Origin": "*" },
+    json: {},
+  }));
+  await page.addInitScript((styleUrl) => {
     class LatLng {
       constructor(public lat: number, public lng: number) {}
     }
@@ -12,7 +18,7 @@ async function openWithMap(page: Page) {
         element.addEventListener("click", () => {
           this.dispatchEvent(Object.assign(new Event("click"), { latLng: new LatLng(45.81, 126.51) }));
         });
-        queueMicrotask(() => this.dispatchEvent(new Event("tilesloaded")));
+        fetch(styleUrl).then(() => this.dispatchEvent(new Event("tilesloaded")));
       }
       on = this.addEventListener;
       off = this.removeEventListener;
@@ -24,7 +30,7 @@ async function openWithMap(page: Page) {
       destroy() {}
     }
     Object.assign(window, { TMap: { Map: BaseMap, LatLng, LatLngBounds: class {} } });
-  });
+  }, styleUrl);
   await page.goto("/?city=140100");
   await page.getByRole("heading", { name: "全国正在发生什么" }).scrollIntoViewIfNeeded();
   const map = page.getByRole("region", { name: /风险地图/ });
@@ -78,7 +84,7 @@ test("点击底图在本地匹配最近城市，只请求对应城市数据并�
   await expect(page).toHaveURL(/city=230100/);
   await expect(page.getByRole("slider", { name: /冻猪肉风险走势/ })).toHaveAttribute("aria-valuetext", /风险指数 44，/);
   expect(cities).toEqual(["/data/cities/140100.json", "/data/cities/230100.json"]);
-  expect(foreign).toEqual([]);
+  expect(foreign).toEqual([styleUrl]);
   expect(errors).toEqual([]);
 });
 
