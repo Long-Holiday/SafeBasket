@@ -132,7 +132,7 @@ test("站点允许抓取和收录，数据不可用时首屏仍显示免责声�
   await expect(page.locator('head meta[name="robots"]')).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "数据没加载出来" })).toBeVisible();
   const disclaimer = page.getByRole("banner").getByText(
-    "个人学习工具，数据汇总自公开新闻报道，风险曲线为算法推演结果，仅供参考，不构成官方食品安全预警",
+    "个人学习工具，数据汇总自公开新闻报道，风险曲线为算法推演结果，仅供参考，不构成官方食品安全预警。所有代码已经开源。",
   );
   await expect(disclaimer).toBeInViewport({ ratio: 1 });
 });
