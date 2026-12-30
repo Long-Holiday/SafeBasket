@@ -164,6 +164,64 @@ def test_cluster_and_aggregate_keep_distinct_batches_and_products(article, repor
     assert {e.batch_id for e in events} == {"A103", "A104"}
 
 
+def test_reworded_coverage_of_one_scandal_is_linked_in_any_order(report, now):
+    def story(title, summary, day, volume=None, batch=None):
+        url = f"https://example.org/{title}"
+        return report.model_copy(
+            update={
+                "title_concise": title,
+                "plain_summary_for_elderly": summary,
+                "incident_date": date(2026, 12, day),
+                "involved_volume_kg": volume,
+                "batch_id": batch,
+                "media_sources": [Source(media=title[-4:], published_at=now.date(), url=url)],
+            }
+        )
+
+    school = story(
+        "哈尔滨巴彦县病猪屠宰流入市场及山东学校食堂",
+        "猪贩子低价收购病猪、濒死猪，送到定点屠宰场宰杀，还配上合格证。",
+        11,
+        917400,
+    )
+    chain = story(
+        "哈尔滨病猪肉产业链曝光，涉两家定点屠宰企业",
+        "两家有证的定点屠宰企业宰杀濒死病猪，问题猪肉和猪内脏卖到吉林、山东。",
+        11,
+    )
+    hub = story(
+        "哈尔滨定点屠宰企业宰销濒死病猪并跨省销售",
+        "定点屠宰企业把濒死病猪宰杀后当合格肉卖，部分肉还卖到吉林、山东等地。",
+        12,
+        917400,
+    )
+    oversight = story(
+        "哈尔滨屠宰销售濒死猪肉事件被国务院食安办挂牌督办",
+        "国务院食安办挂牌督办，责成黑龙江省彻查。",
+        17,
+    )
+    unrelated = story("哈尔滨冷库查获过期冻猪肉", "冷库查获过期冻猪肉，执法人员已查封现场。", 13)
+    stories = [school, chain, hub, oversight, unrelated]
+
+    def merge(events, reports):
+        return aggregate(events, reports, set(), now.date(), lambda _: False)
+
+    expected = [1, 4]
+    for shift in range(len(stories)):
+        events = merge([], stories[shift:] + stories[:shift])
+        assert sorted(len(e.media_sources) for e in events) == expected
+    split = [activate(item) for item in stories]
+    healed = merge(split, [])
+    assert sorted(len(e.media_sources) for e in healed) == expected
+    assert {e.event_id for e in healed} < {e.event_id for e in split}
+    assert merge(healed, []) == healed
+    batches = [hub.model_copy(update={"batch_id": b}) for b in ("A103", "A104")]
+    assert len(merge([], [school, *batches])) == 2
+    recurrence = story("哈尔滨又有企业屠宰销售濒死猪肉", oversight.plain_summary_for_elderly, 22)
+    assert len(merge([], [oversight, recurrence])) == 1
+    assert len(merge([], [hub, oversight, recurrence])) == 2
+
+
 def test_retry_budget_and_queue(monkeypatch, refs, now, alert, article):
     calls = []
 

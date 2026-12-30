@@ -1,16 +1,21 @@
 import hashlib
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date
 from functools import lru_cache
+from itertools import combinations
+from math import sqrt
 
 import jieba
+import jieba.analyse
 from rapidfuzz.fuzz import token_set_ratio
 
 from safebasket.contracts.event import TIERS, ActiveEvent, Report, resonance_scale
 
 jieba.setLogLevel(logging.WARNING)
+MAX_GAP_DAYS = 7
+HAN_WORD = re.compile(r"[\u4e00-\u9fff]{2,}")
 
 
 @lru_cache(maxsize=2048)
@@ -18,23 +23,77 @@ def tokens(text: str) -> frozenset[str]:
     return frozenset(word for word in jieba.cut(text, HMM=False) if re.search(r"\w", word))
 
 
+@lru_cache(maxsize=1)
+def rarity() -> tuple[dict[str, float], float]:
+    weights, median = jieba.analyse.default_tfidf.idf_loader.get_idf()
+    return weights, median
+
+
+def shared_rarity(a: str, b: str, place: str) -> float:
+    weights, median = rarity()
+    x, y = (
+        {
+            w: weights.get(w, median)
+            for w in tokens(text)
+            if HAN_WORD.fullmatch(w) and w not in place
+        }
+        for text in (a, b)
+    )
+    norm = sqrt(sum(v * v for v in x.values()) * sum(v * v for v in y.values()))
+    return sum(x[w] ** 2 for w in x.keys() & y.keys()) / norm if norm else 0
+
+
 def similarity(a: Report, b: Report) -> float:
     if (
         a.origin_location.adcode != b.origin_location.adcode
         or a.hazard_type != b.hazard_type
         or not any(x in y or y in x for x in a.food_names for y in b.food_names)
-        or abs((a.incident_date - b.incident_date).days) > 7
+        or abs((a.incident_date - b.incident_date).days) > MAX_GAP_DAYS
         or (a.batch_id and b.batch_id and a.batch_id != b.batch_id)
     ):
         return 0
     if {s.key for s in a.media_sources} & {s.key for s in b.media_sources}:
         return 2
+    if a.involved_volume_kg and a.involved_volume_kg == b.involved_volume_kg:
+        return 1
     x, y = tokens(a.title_concise), tokens(b.title_concise)
     ratio = token_set_ratio(" ".join(sorted(x)), " ".join(sorted(y))) / 100
     x = x | tokens(a.plain_summary_for_elderly)
     y = y | tokens(b.plain_summary_for_elderly)
     jaccard = len(x & y) / max(1, len(x | y))
-    return max(ratio if ratio >= 0.62 else 0, jaccard if jaccard >= 0.38 else 0)
+    place = a.origin_location.province + a.origin_location.city
+    title = shared_rarity(a.title_concise, b.title_concise, place)
+    text = shared_rarity(
+        a.title_concise + "\n" + a.plain_summary_for_elderly,
+        b.title_concise + "\n" + b.plain_summary_for_elderly,
+        place,
+    )
+    return max(
+        ratio if ratio >= 0.62 else 0,
+        jaccard if jaccard >= 0.38 else 0,
+        title if title >= 0.40 else 0,
+        text if text >= 0.50 else 0,
+    )
+
+
+def compatible(group: Sequence[Report]) -> bool:
+    days = [r.incident_date for r in group]
+    return (max(days) - min(days)).days <= MAX_GAP_DAYS and len(
+        {r.batch_id for r in group if r.batch_id}
+    ) <= 1
+
+
+def link(reports: Sequence[Report]) -> list[list[Report]]:
+    groups = {i: [i] for i in range(len(reports))}
+    scored = [
+        (similarity(reports[i], reports[j]), i, j) for i, j in combinations(range(len(reports)), 2)
+    ]
+    for _, i, j in sorted((edge for edge in scored if edge[0] > 0), key=lambda e: (-e[0], *e[1:])):
+        merged = sorted({*groups[i], *groups[j]})
+        if groups[i] is not groups[j] and compatible([reports[k] for k in merged]):
+            for k in merged:
+                groups[k] = merged
+    return [[reports[k] for k in group] for i, group in groups.items() if group[0] == i]
 
 
 def activate(r: Report, previous: ActiveEvent | None = None) -> ActiveEvent:
@@ -97,12 +156,16 @@ def aggregate(
     today: date,
     significant: Callable[[ActiveEvent], bool],
 ) -> list[ActiveEvent]:
-    indexed = {e.event_id: e for e in events}
-    for report in sorted(reports, key=lambda r: (r.incident_date, r.title_concise)):
-        match = max(indexed.values(), key=lambda e: similarity(e, report), default=None)
-        previous = match if match and similarity(match, report) > 0 else None
-        event = activate(report, previous)
-        if previous is None and event.event_id in indexed:
+    indexed: dict[str, ActiveEvent] = {}
+    ordered = [
+        *sorted(events, key=lambda e: (e.incident_date, e.event_id)),
+        *sorted(reports, key=lambda r: (r.incident_date, r.title_concise)),
+    ]
+    for first, *rest in link(ordered):
+        event = first if isinstance(first, ActiveEvent) else activate(first)
+        for report in rest:
+            event = activate(report, event)
+        if event.event_id in indexed:
             identity = "|".join([event.event_id, *event.food_names])
             event.event_id = (
                 event.event_id[:-12] + hashlib.sha256(identity.encode()).hexdigest()[:12]

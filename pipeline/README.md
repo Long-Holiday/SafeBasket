@@ -37,7 +37,7 @@ uv run python scripts/evaluate_recordings.py ../.recordings/new-batch
 
 评估按新闻逐篇比较收录精确率、召回率和错误来源。`exact_fields` 要求事件城市、日期、主食材和明确流向全部一致。食安事件是否收录与市场流通风险分开判断，原文明确整批受控且未流入市场时保留事件，跳过市场风险传播。
 
-日期归一化参考 Chang 与 Manning 的 SUTime（LREC 2012，ACL Anthology L12-1122），事件字段的原文核验参考 Li 等的文档级论元抽取研究（NAACL 2021，DOI 10.18653/v1/2021.naacl-main.69）。跨稿归并结合时间、地点和参与实体，参考 Bugert 等的跨语料事件共指研究（Computational Linguistics 2021，DOI 10.1162/coli_a_00407）。本项目用本地规则核验中文报道，按独立新闻窗口检查误报和漏报。
+日期归一化参考 Chang 与 Manning 的 SUTime（LREC 2012，ACL Anthology L12-1122），事件字段的原文核验参考 Li 等的文档级论元抽取研究（NAACL 2021，DOI 10.18653/v1/2021.naacl-main.69）。跨稿归并结合时间、地点和参与实体，参考 Bugert 等的跨语料事件共指研究（Computational Linguistics 2021，DOI 10.1162/coli_a_00407）。同城、同类危害、食材重叠且相隔不超过 7 天的报道，若来源相同、涉案量相同或按词语稀有度加权的文字相似，则连成一组合并为一个事件；整组时间跨度不超过 7 天，批号冲突时不合并。本项目用本地规则核验中文报道，按独立新闻窗口检查误报和漏报。
 
 ## 食材识别与归并
 
