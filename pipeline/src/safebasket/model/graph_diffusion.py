@@ -377,7 +377,7 @@ class Network:
                 ),
                 transit_variance=var_days,
             )
-        if level in ("L3", "L4") and explicit:
+        if self.params.secondary_redistribution and level in ("L3", "L4") and explicit:
             sec_rule = self.params.supply_levels["L2"]
             for dest in sorted(explicit):
                 dest_spread = result[dest]

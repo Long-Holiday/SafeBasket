@@ -70,7 +70,9 @@ uv run python scripts/evaluate_recordings.py ../.recordings/new-batch
 uv run safebasket calibrate --events events.json --inspections inspections.jsonl --logistics flows.jsonl --out calibration.json
 uv run safebasket backtest --events events.json --inspections inspections.jsonl --logistics flows.jsonl --folds 4
 uv run safebasket run --calibration calibration.json --skip-llm
-uv run python scripts/benchmark_risk_model.py
+uv run python scripts/fetch_real_inspections.py --max-pages 20
+uv run python scripts/benchmark_risk_model.py --folds 4
+uv run python scripts/benchmark_risk_model.py --synthetic
 uv run python scripts/build_cold_chain_graph.py
 uv run ruff check && uv run ruff format --check
 uv run mypy && uv run lint-imports

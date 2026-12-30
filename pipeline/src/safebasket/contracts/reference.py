@@ -94,6 +94,7 @@ class Parameters(Contract):
     )
     pre_exposure_gain: float = Field(default=0.45, ge=0, le=2.0)
     pre_exposure_volume_exp: float = Field(default=0.30, ge=0, le=1.0)
+    secondary_redistribution: bool = True
     media_coverage: MediaCoverageParams = Field(default_factory=MediaCoverageParams)
 
     @model_validator(mode="after")

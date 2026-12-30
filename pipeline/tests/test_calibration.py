@@ -496,3 +496,58 @@ def test_media_coverage_calibration_improves_oos_predictions(refs):
     ]
     assert m_with.log_loss < m_no.log_loss
     assert (m_with.pr_auc or 0.0) > (m_no.pr_auc or 0.0)
+
+
+def test_secondary_redistribution_toggle_suppresses_l2_spill(refs, report):
+    cities, edges, params = refs
+    report.supply_chain_level = "L3"
+    report.origin_location = cities["230100"].location()
+    report.explicit_destinations = [cities["371300"].location()]
+    report.foods = [Food(name="冻猪肉", mention="冻猪肉", storage="frozen")]
+    event = activate(report)
+
+    with_sec = Network(cities, edges, params).spread(event, "frozen")
+    no_sec_params = params.model_copy(update={"secondary_redistribution": False})
+    without_sec = Network(cities, edges, no_sec_params).spread(event, "frozen")
+    assert set(without_sec) <= set(with_sec)
+    assert len(with_sec) > len(without_sec) or any(
+        with_sec[c].transfer_weight > without_sec[c].transfer_weight
+        for c in without_sec
+        if c not in ("230100", "371300")
+    )
+
+
+def test_real_inspection_dataset_integrity_and_benchmark(refs):
+    import sys
+    from pathlib import Path
+
+    scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from benchmark_risk_model import _legacy_parameters, _record_hazards, load_real_dataset
+
+    from safebasket.cli import ROOT
+
+    cities, edges, current_params = refs
+    dataset_dir = ROOT / "data_ref/real_inspections"
+    events, inspections, logistics, manifest = load_real_dataset(dataset_dir)
+
+    assert manifest["synthetic"] is False
+    assert manifest["source_overlap_count"] == 0
+    assert manifest["target_notice_count"] >= 30
+    assert sum(r.sample_count for r in inspections) >= 20_000
+    assert len({r.adcode for r in inspections}) >= 30
+    assert len(logistics) > 0
+    assert all(r.adcode in cities for r in inspections)
+    assert all(e.origin_location.adcode in cities for e in events)
+
+    legacy_params = _legacy_parameters(current_params)
+    assert legacy_params.secondary_redistribution is False
+    assert legacy_params.pre_exposure_gain == 0.0
+    assert legacy_params.diffusion_exponent == 1.0
+
+    sample_recs = inspections[-60:]
+    h_leg = _record_hazards(sample_recs, events, cities, edges, legacy_params)
+    h_cur = _record_hazards(sample_recs, events, cities, edges, current_params)
+    assert int(((h_leg > 0.0) | (h_cur > 0.0)).sum()) > 0
+    assert np.all(np.isfinite(h_leg)) and np.all(np.isfinite(h_cur))
