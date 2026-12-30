@@ -210,6 +210,7 @@ test("健康小贴士附论文链接和就医提醒", async ({ page }) => {
     /^https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/\d+\/$/,
   );
   await expect(tip).toContainText("不能代替医生的建议");
+  await expect(page.locator("main > section").last()).toHaveAccessibleName("健康小贴士");
 });
 
 test.describe(() => {

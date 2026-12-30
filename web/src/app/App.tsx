@@ -149,8 +149,8 @@ export function App() {
             )}
           </div>
         )}
-        {report && <HealthTip version={report.meta.data_version} />}
         <NationSection home={place.level === "city" ? adcode : null} onCity={go} />
+        {report && <HealthTip version={report.meta.data_version} />}
       </main>
       {report && <Guide meta={report.meta} />}
       {picking && (
