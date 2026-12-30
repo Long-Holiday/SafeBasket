@@ -25,7 +25,7 @@ uv run safebasket run --replay ../.recordings/new-batch
 uv run safebasket run --replay ../.recordings/new-batch --dry-run
 ```
 
-首次录制使用新目录。默认从空状态开始，在线输出存入 `online/`。录制目录已加入 Git 忽略清单。成功解析的 RSS 原文在 `rss/`，`inputs.json` 保存批次时间与起始状态，`enriched.jsonl` 保存主稿及实际抽取的正文或摘要，`llm.jsonl` 按请求顺序保存消息、原始 JSON 响应及用量，包括拒绝和纠错。只记录 HTTP 消息体。`reports.json` 是归并前的抽取基线。
+首次录制使用新目录。默认从空状态开始，在线输出存入 `online/`。录制目录已加入 Git 忽略清单。成功解析的 RSS 原文在 `rss/`，`inputs.json` 保存批次时间与起始状态，`enriched.jsonl` 保存主稿及实际抽取的正文或摘要，`llm.jsonl` 按请求顺序保存消息、原始 JSON 响应及用量，包括拒绝和纠错。只记录 HTTP 消息体。网页原文压缩存入 `pages/`，`pages.jsonl` 记录对应网址。普通在线运行也会按同样格式自动存档到 `.recordings/runs/<UTC 时间>/`（可用 `--archive-dir` 改位置），可直接用 `--replay` 离线重放；存档不会自动清理。`reports.json` 是归并前的抽取基线。
 
 回放按录制时间重新解析 RSS、聚类、校验已有模型回答，使用当前参考表、人工修正和模型参数，输出到 `replay/`。回放始终离线，缺少模型响应会中断送审并返回 `degraded_llm`，正文、标题、来源或发布日期不一致会报错。改提示词或换模型需要新样本才能评估模型自身变化。回放日志中的 token 是复用的历史用量。
 

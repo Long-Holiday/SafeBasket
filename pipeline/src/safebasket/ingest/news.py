@@ -2,7 +2,7 @@ import ipaddress
 import logging
 import re
 import socket
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from functools import partial
 from itertools import product
 from pathlib import Path
@@ -18,6 +18,7 @@ from .google import HOST, Google, legacy
 
 FETCH_ERRORS = (OSError, httpx.HTTPError, ValueError, TypeError, KeyError, RuntimeError)
 logger = logging.getLogger(__name__)
+type PageSink = Callable[[str, bytes], None]
 
 
 def collect(
@@ -62,7 +63,7 @@ def public_url(url: str) -> str:
     return url
 
 
-def download(client: httpx.Client, url: str) -> tuple[str, str]:
+def download(client: httpx.Client, url: str, keep: PageSink | None = None) -> tuple[str, str]:
     for _ in range(4):
         url = public_url(url)
         with client.stream("GET", url, follow_redirects=False) as response:
@@ -79,6 +80,8 @@ def download(client: httpx.Client, url: str) -> tuple[str, str]:
                     return url, ""
             if re.search(rb"captcha|verify you are human", payload, re.I):
                 return url, ""
+            if keep:
+                keep(url, bytes(payload))
             from trafilatura import extract
 
             text = extract(bytes(payload), include_comments=False, favor_precision=True) or ""
@@ -87,8 +90,11 @@ def download(client: httpx.Client, url: str) -> tuple[str, str]:
 
 
 class Reader:
-    def __init__(self, client: httpx.Client, google: Google, bing: Bing):
+    def __init__(
+        self, client: httpx.Client, google: Google, bing: Bing, keep: PageSink | None = None
+    ):
         self.client = client
+        self.keep = keep
         self.google = google
         self.bing = bing
 
@@ -97,7 +103,7 @@ class Reader:
         return self.google.failures
 
     def read(self, article: Article, media: str, url: str) -> Article:
-        url, text = download(self.client, url)
+        url, text = download(self.client, url, self.keep)
         source = Source(media=media, url=url, published_at=article.source.published_at)
         return article.model_copy(
             update={"source": source, "body": text if len(text) >= 30 else ""}

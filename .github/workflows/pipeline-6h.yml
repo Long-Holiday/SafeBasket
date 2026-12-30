@@ -56,7 +56,7 @@ jobs:
           args=()
           if [ "$SKIP" = true ]; then args+=(--skip-llm); fi
           if [[ "$HOURS" =~ ^(24|48|360)$ ]]; then args+=(--lookback-hours "$HOURS"); fi
-          pipeline/.venv/bin/safebasket run --out-dir dist/data "${args[@]}"
+          pipeline/.venv/bin/safebasket run --out-dir dist/data --archive-dir dist/archive "${args[@]}"
       - name: Write parentless snapshot with compare-and-swap
         shell: bash
         run: |
@@ -73,6 +73,13 @@ jobs:
           path: dist/data
           retention-days: 2
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: raw-archive-${{ github.run_id }}
+          path: dist/archive
+          retention-days: 90
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: env.WEEKDAY == '7'
         with:

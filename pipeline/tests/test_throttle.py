@@ -128,7 +128,7 @@ def test_reprint_replaces_decoding_only_for_same_recent_equally_trusted_story(
     )
     visited = []
 
-    def download(_, url):
+    def download(_, url, keep):
         visited.append(url.rpartition("/")[2])
         return url, "" if url.endswith("empty") else "正文" * 20
 

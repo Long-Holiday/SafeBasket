@@ -1,3 +1,4 @@
+import gzip
 import json
 from datetime import date, timedelta
 
@@ -19,6 +20,7 @@ from safebasket.extract.evidence import timeline
 from safebasket.extract.prefilter import Rules, cluster
 from safebasket.ingest.feed import parse_rss
 from safebasket.ingest.news import download
+from safebasket.recording import Recorder
 from safebasket.state.deduplicator import activate, aggregate
 from safebasket.state.repository import Snapshot
 
@@ -63,6 +65,17 @@ def test_redirect_to_local_address_is_never_fetched():
     ):
         download(client, "https://1.1.1.1/news")
     assert seen == ["1.1.1.1"]
+
+
+def test_raw_page_is_archived_for_later_reprocessing(tmp_path):
+    page = "<html><body><p>哈尔滨查获问题猪肉</p></body></html>".encode()
+    recorder = Recorder(tmp_path / "run")
+    reply = httpx.Response(200, headers={"Content-Type": "text/html"}, content=page)
+    with httpx.Client(transport=httpx.MockTransport(lambda _: reply)) as client:
+        download(client, "https://1.1.1.1/news", recorder.page)
+    row = json.loads((recorder.path / "pages.jsonl").read_text())
+    assert row["url"] == "https://1.1.1.1/news"
+    assert gzip.decompress((recorder.pages / row["file"]).read_bytes()) == page
 
 
 def test_evidence_gates(alert, article, refs, now):

@@ -134,8 +134,6 @@ def gather(
         else:
             key = os.getenv("DEEPSEEK_API_KEY")
             if not key:
-                if record_dir:
-                    raise ValueError("Recording requires DEEPSEEK_API_KEY")
                 logger.warning("DEEPSEEK_API_KEY not configured, recomputing only")
                 return [], "degraded_llm"
             import httpx
@@ -157,7 +155,7 @@ def gather(
                 recorder.start(now, state, len(rules.queries) * len(windows), failures, hours)
             else:
                 articles, failures = collect(*feeds)
-            reader = Reader(client, google, bing)
+            reader = Reader(client, google, bing, recorder.page if recorder else None)
             api = stack.enter_context(
                 OpenAI(api_key=key, base_url="https://api.deepseek.com", timeout=25, max_retries=0)
             )
@@ -247,6 +245,8 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
     ref = args.ref_dir.resolve()
     if args.record and args.dry_run:
         raise ValueError("--record requires an online run")
+    if args.record and not os.getenv("DEEPSEEK_API_KEY"):
+        raise ValueError("Recording requires DEEPSEEK_API_KEY")
     experiment = args.record or args.replay
     default_state = ROOT / ".state"
     default_out = ROOT / ("dist/demo" if args.simulation else "web/public/data")
@@ -295,8 +295,10 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
     if args.simulation:
         status = "simulation"
     elif replay or (not args.skip_llm and not args.dry_run):
+        archive = (args.archive_dir or directory.parent / ".recordings/runs").resolve()
+        record_dir = args.record or archive / now.astimezone(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         reports, status = gather(
-            state, cities, rules, now, args.lookback_hours, args.record, replay
+            state, cities, rules, now, args.lookback_hours, None if replay else record_dir, replay
         )
     if status == "healthy":
         state.meta.last_success = now
@@ -398,6 +400,9 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument("--ref-dir", type=Path, default=ROOT / "data_ref")
     command.add_argument("--state-dir", type=Path)
     command.add_argument("--out-dir", type=Path)
+    command.add_argument(
+        "--archive-dir", type=Path, help="Where each online run keeps its raw data"
+    )
     command.add_argument("--calibration", type=Path, help="Optional calibrated artifact JSON")
     command.add_argument("--lookback-hours", type=int, choices=range(24, 505, 24), metavar="HOURS")
     command.add_argument("--dry-run", action="store_true", help="Offline validation without writes")

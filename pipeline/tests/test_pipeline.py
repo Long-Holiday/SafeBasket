@@ -66,7 +66,7 @@ def test_complete_outage_keeps_last_success_and_catches_up(tmp_path, now, report
     FileStore(state).save(data)
     monkeypatch.setenv("DEEPSEEK_API_KEY", "offline")
 
-    def fail(google, bing, queries, backup, spans, hours):
+    def fail(google, bing, queries, backup, spans, hours, raw_dir):
         assert hours == 48
         return [], len(queries)
 
@@ -78,6 +78,12 @@ def test_complete_outage_keeps_last_success_and_catches_up(tmp_path, now, report
     result = FileStore(state).load()
     assert meta.pipeline_status == "degraded_ingest" and meta.active_event_count == 1
     assert result.meta.last_success == data.meta.last_success and result.meta.failures == 1
+    (archive,) = (tmp_path / ".recordings/runs").iterdir()
+    replayed = parser().parse_args(
+        ["run", "--replay", str(archive), "--state-dir", str(tmp_path / "replay/state")]
+        + ["--out-dir", str(tmp_path / "replay/data")]
+    )
+    assert run(replayed, now + timedelta(days=30)) == meta
 
 
 def test_simulation_never_reads_or_writes_real_state(tmp_path, now):

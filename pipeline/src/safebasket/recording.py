@@ -1,3 +1,5 @@
+import gzip
+import hashlib
 import json
 from collections import defaultdict
 from collections.abc import Mapping
@@ -34,6 +36,8 @@ class Recorder:
         self.path = path
         self.rss = path / "rss"
         self.rss.mkdir()
+        self.pages = path / "pages"
+        self.pages.mkdir()
         (path / "enriched.jsonl").touch()
         (path / "llm.jsonl").touch()
 
@@ -49,6 +53,12 @@ class Recorder:
         entry = Enrichment(key=original.source.key, article=article, failures=failures)
         with (self.path / "enriched.jsonl").open("a", encoding="utf-8") as log:
             print(entry.model_dump_json(), file=log)
+
+    def page(self, url: str, content: bytes) -> None:
+        name = hashlib.sha256(url.encode()).hexdigest()
+        (self.pages / f"{name}.html.gz").write_bytes(gzip.compress(content, mtime=0))
+        with (self.path / "pages.jsonl").open("a", encoding="utf-8") as log:
+            print(json.dumps({"url": url, "file": f"{name}.html.gz"}), file=log)
 
     def completion(self, key: str, request: bytes, response: bytes) -> None:
         entry = {"key": key, "request": json.loads(request), "response": json.loads(response)}
