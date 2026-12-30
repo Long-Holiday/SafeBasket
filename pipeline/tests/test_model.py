@@ -9,11 +9,11 @@ from safebasket.contracts.calibration import (
     EdgeCalibration,
     StorageCalibration,
 )
-from safebasket.contracts.event import Food
+from safebasket.contracts.event import Food, Source
 from safebasket.contracts.reference import STORAGES, Parameters
 from safebasket.extract.evidence import confirmed_no_distribution
 from safebasket.model.graph_diffusion import Network, bounded_routes
-from safebasket.model.impulse_curve import impulse
+from safebasket.model.impulse_curve import impulse, media_coverage_score
 from safebasket.model.risk_fusion import Forecast, fuse, percentages
 from safebasket.state.deduplicator import activate, aggregate
 
@@ -206,3 +206,44 @@ def test_parameter_monotonicity_hub_l2_coverage_and_ambient_distinct(report, ref
     amb = impulse(event, "ambient", local, params, day)[0, 14]
     frz = impulse(event, "frozen", local, params, day)[0, 14]
     assert amb > frz
+
+
+def test_media_coverage_scale_monotonic_and_resists_single_source_spam(report, refs, now):
+    params = refs[2]
+    d0 = report.incident_date
+    cfg = params.media_coverage
+    single_self = [Source(media="自媒体A", url="https://example.org/s0", published_at=d0)]
+    spam_self = [
+        Source(media="自媒体A", url=f"https://example.org/sp{i}", published_at=d0) for i in range(5)
+    ]
+    distinct_plain = [
+        Source(media=f"都市报{i}", url=f"https://example.org/p{i}", published_at=d0)
+        for i in range(5)
+    ]
+    sustained_central = [
+        Source(
+            media="央视新闻" if i % 2 == 0 else "新华社",
+            url=f"https://example.org/c{i}",
+            published_at=d0 + timedelta(days=i),
+        )
+        for i in range(5)
+    ]
+    s1 = media_coverage_score(single_self, cfg)
+    s_spam = media_coverage_score(spam_self, cfg)
+    s_dist = media_coverage_score(distinct_plain, cfg)
+    s_cent = media_coverage_score(sustained_central, cfg)
+    assert s1 < s_spam < s_dist < s_cent
+
+    local = [Network(*refs).spread(activate(report), "frozen")["230100"]]
+
+    def peak(sources, sev=5):
+        rep = report.model_copy(
+            update={
+                "media_sources": sources,
+                "hazard_severity": sev,
+                "is_seized_or_recalled": False,
+            }
+        )
+        return float(impulse(activate(rep), "frozen", local, params, now.date())[0].max())
+
+    assert peak(single_self) < peak(spam_self) < peak(distinct_plain) < peak(sustained_central)

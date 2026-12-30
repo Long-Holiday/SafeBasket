@@ -192,6 +192,12 @@ def catalogue(incidents: Iterable[Incident]) -> dict[str, Storage]:
     return {food.name: food.storage for incident in incidents for food in incident.foods}
 
 
+def volume_scale(involved_volume_kg: float | None, volume_tier: Tier) -> float:
+    if involved_volume_kg is not None:
+        return min(1.25, max(0.30, math.log10(involved_volume_kg + 10.0) / 5.0))
+    return TIERS[volume_tier]
+
+
 def resonance_scale(
     media_sources: Iterable[Source], involved_volume_kg: float | None, volume_tier: Tier
 ) -> tuple[float, float]:

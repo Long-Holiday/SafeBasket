@@ -212,6 +212,7 @@ class Forecast:
                 transit_variances=variances,
                 shelf_scale=fitted.shelf_scale if fitted else 1.0,
                 seizure_scale=fitted.seizure_scale if fitted else 1.0,
+                media_elasticity=fitted.media_hazard_weight if fitted else None,
             )
             for (code, item), row in zip(spread.items(), values, strict=True):
                 yield code, storage, Impact(event, item.propagation, row)

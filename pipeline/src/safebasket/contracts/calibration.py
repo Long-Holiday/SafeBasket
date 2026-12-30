@@ -61,6 +61,7 @@ class StorageCalibration(Contract):
     city_strength: PositiveFloat
     event_hazard_scale: PositiveFloat = 1.0
     event_hazard_power: float = Field(default=1.0, gt=0, le=2.0)
+    media_hazard_weight: float = Field(default=0.22, ge=0.0, le=1.5)
     radius_scale: float = Field(default=1.0, ge=0.25, le=4.0)
     shelf_scale: float = Field(default=1.0, ge=0.25, le=4.0)
     seizure_scale: float = Field(default=1.0, ge=0.25, le=4.0)
