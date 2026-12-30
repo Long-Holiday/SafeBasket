@@ -37,6 +37,7 @@ foods 逐一列出全部涉事的具体食品食材，不限种类，生鲜、�
 城市用地级全称，区县映射上级，直辖市用市名。仅报道明确查封或召回才填写相应状态和日期。摘要用白话，不加猜测。无吨数且规模不明取最小档。例：单店生菜农残轻微超标→L1、foods 为 [{"name":"生菜","mention":"生菜","storage":"perishable"}]、2；如何洗菜→{"is_valid_food_safety_alert":false,"event_type":"science_popularization","reject_reason":"科普"}。
 """ + json.dumps(ExtractionResult.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
 MAX_OUTPUT_TOKENS = 1500
+LONG_SHELF_STORAGES = frozenset({"frozen", "ambient"})
 logger = logging.getLogger(__name__)
 
 
@@ -101,7 +102,7 @@ def parse_result(
     dates = timeline(article.evidence, published)
     frozen_update = (
         result.frozen_distribution_newly_confirmed
-        and "frozen" in result.storages
+        and bool(result.storages & LONG_SHELF_STORAGES)
         and bool(result.explicit_destinations)
         and result.exposure_or_seizure_date is not None
         and (published - result.exposure_or_seizure_date).days <= 14
@@ -125,7 +126,7 @@ def parse_result(
     if age > 21 or (age > 14 and not new_action):
         if not frozen_update:
             return None
-        result.foods = [food for food in result.foods if food.storage == "frozen"]
+        result.foods = [food for food in result.foods if food.storage in LONG_SHELF_STORAGES]
     if result.involved_volume_kg is not None and not supported_volume(
         result.involved_volume_kg, article.evidence
     ):

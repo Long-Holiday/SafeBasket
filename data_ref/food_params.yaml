@@ -7,15 +7,30 @@ severity_base:
   4: 0.85   # 病死肉/致病菌/重金属高危
   5: 0.95   # 急性中毒/剧毒污染
 
+flow_origin_exp: 0.25
+flow_dest_exp: 0.50
+hub_capacity_boost: 0.50
+hub_transshipment: 0.85
+nonhub_transshipment: 0.50
+flow_radiation_mix: 0.30
+
+media_coverage:
+  reference_score: 1.0
+  same_media_followup_weight: 0.25
+  sustained_day_bonus: 0.15
+  prior_elasticity: 0.22
+  min_log_ratio: -0.5
+  max_log_ratio: 3.5
+
 supply_levels:
   L1: {max_hops: 0, max_km: 0, diffusion_gain: 0, dist_lag_days: 0.2, explicit_floor: 0, explicit_gain: 0, cutoff: 0}
-  L2: {max_hops: 1, max_km: 180, diffusion_gain: 0.35, dist_lag_days: 0.8, explicit_floor: 0.55, explicit_gain: 0.65, cutoff: 0}
+  L2: {max_hops: 1, max_km: 250, diffusion_gain: 0.35, dist_lag_days: 0.8, explicit_floor: 0.55, explicit_gain: 0.65, cutoff: 0.015}
   L3: {max_hops: 3, max_km: null, diffusion_gain: 0.65, dist_lag_days: 1.5, explicit_floor: 0.72, explicit_gain: 0.85, cutoff: 0.02}
   L4: {max_hops: null, max_km: null, diffusion_gain: 0.90, dist_lag_days: 2.0, explicit_floor: 0.85, explicit_gain: 0.95, cutoff: 0.015}
 
 storages:
   chilled:   # 鲜肉、禽等冷鲜短保食材
-    cold_chain_radius_km: 450
+    cold_chain_radius_km: 550
     local_retention: 0.45
     weibull_shape_beta: 2.0
     weibull_scale_lambda_days: 6.5
@@ -60,10 +75,10 @@ storages:
     seizure_residual_floor: { L1: 0.02, L2: 0.05, L3: 0.08, L4: 0.10 }
 
   ambient:   # 米面粮油、调味品、酒水等常温包装食品
-    cold_chain_radius_km: 1800
-    local_retention: 0.20
-    weibull_shape_beta: 1.2
-    weibull_scale_lambda_days: 60.0
+    cold_chain_radius_km: 2400
+    local_retention: 0.15
+    weibull_shape_beta: 1.5
+    weibull_scale_lambda_days: 45.0
     hazard_align_multiplier: 1.00
-    seizure_half_life_days: { L1: 1.5, L2: 3.0, L3: 5.0, L4: 7.0 }
-    seizure_residual_floor: { L1: 0.03, L2: 0.08, L3: 0.12, L4: 0.15 }
+    seizure_half_life_days: { L1: 1.2, L2: 2.5, L3: 4.5, L4: 6.5 }
+    seizure_residual_floor: { L1: 0.02, L2: 0.05, L3: 0.08, L4: 0.10 }

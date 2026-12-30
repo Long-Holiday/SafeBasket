@@ -64,6 +64,15 @@ class StorageParams(Contract):
     seizure_residual_floor: dict[Level, Unit]
 
 
+class MediaCoverageParams(Contract):
+    reference_score: PositiveFloat = 1.0
+    same_media_followup_weight: float = Field(default=0.25, ge=0.0, le=1.0)
+    sustained_day_bonus: float = Field(default=0.15, ge=0.0, le=1.0)
+    prior_elasticity: float = Field(default=0.22, ge=0.0, le=1.0)
+    min_log_ratio: float = Field(default=-0.5, ge=-2.0, le=0.0)
+    max_log_ratio: float = Field(default=3.5, gt=0.0, le=6.0)
+
+
 class Parameters(Contract):
     schema_version: Literal["1.0"]
     severity_base: dict[int, Unit]
@@ -76,6 +85,7 @@ class Parameters(Contract):
     hub_transshipment: Unit = 0.85
     nonhub_transshipment: Unit = 0.50
     flow_radiation_mix: Unit = 0.0
+    media_coverage: MediaCoverageParams = Field(default_factory=MediaCoverageParams)
 
     @model_validator(mode="after")
     def complete(self) -> Self:
@@ -83,9 +93,24 @@ class Parameters(Contract):
             raise ValueError("Incomplete storage/severity table")
         if set(self.supply_levels) != set(LEVELS):
             raise ValueError("Missing supply level")
+        sev = [self.severity_base[i] for i in range(1, 6)]
+        if not all(a < b for a, b in zip(sev, sev[1:], strict=False)):
+            raise ValueError("severity_base must be strictly increasing from 1 to 5")
+        gains = [self.supply_levels[level].diffusion_gain for level in LEVELS]
+        lags = [self.supply_levels[level].dist_lag_days for level in LEVELS]
+        if not all(a <= b for a, b in zip(gains, gains[1:], strict=False)):
+            raise ValueError("diffusion_gain must be non-decreasing across supply levels")
+        if not all(a <= b for a, b in zip(lags, lags[1:], strict=False)):
+            raise ValueError("dist_lag_days must be non-decreasing across supply levels")
         for cfg in self.storages.values():
             if set(cfg.seizure_half_life_days) != set(LEVELS) or set(
                 cfg.seizure_residual_floor
             ) != set(LEVELS):
                 raise ValueError("Missing seizure parameters")
+            half_lives = [cfg.seizure_half_life_days[level] for level in LEVELS]
+            floors = [cfg.seizure_residual_floor[level] for level in LEVELS]
+            if not all(a <= b for a, b in zip(half_lives, half_lives[1:], strict=False)):
+                raise ValueError("seizure_half_life_days must be non-decreasing across levels")
+            if not all(a <= b for a, b in zip(floors, floors[1:], strict=False)):
+                raise ValueError("seizure_residual_floor must be non-decreasing across levels")
         return self

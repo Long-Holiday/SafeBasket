@@ -10,7 +10,7 @@ from safebasket.contracts.calibration import (
     StorageCalibration,
 )
 from safebasket.contracts.event import Food
-from safebasket.contracts.reference import STORAGES
+from safebasket.contracts.reference import STORAGES, Parameters
 from safebasket.extract.evidence import confirmed_no_distribution
 from safebasket.model.graph_diffusion import Network, bounded_routes
 from safebasket.model.impulse_curve import impulse
@@ -22,7 +22,7 @@ def test_bounded_optimum_is_not_filtered_unbounded_optimum(refs):
     graph = nx.DiGraph()
     for a, b in zip("abcd", "bcde", strict=True):
         graph.add_edge(a, b, cost=0.1, days=1, km=100)
-    graph.add_edge("a", "d", cost=2, days=0.5, km=181)
+    graph.add_edge("a", "d", cost=2, days=0.5, km=int(refs[2].supply_levels["L2"].max_km) + 1)
     graph.add_edge("a", "e", cost=4, days=0.25, km=400)
     rules = refs[2].supply_levels
     best = bounded_routes(graph, "a", rules["L3"])
@@ -178,3 +178,31 @@ def test_renewal_convolution_broadens_with_transit_variance(report, refs, now):
     high_var = impulse(event, "frozen", routes, refs[2], now.date(), transit_variances=[0.0, 6.0])
     np.testing.assert_allclose(low_var[0], high_var[0])
     assert high_var[1].max() < low_var[1].max()
+
+
+def test_parameter_monotonicity_hub_l2_coverage_and_ambient_distinct(report, refs, now):
+    cities, edges, params = refs
+    bad_sev = params.model_dump()
+    bad_sev["severity_base"][3] = bad_sev["severity_base"][2]
+    with pytest.raises(ValueError, match="severity_base"):
+        Parameters.model_validate(bad_sev)
+
+    bad_hl = params.model_dump()
+    bad_hl["storages"]["frozen"]["seizure_half_life_days"]["L4"] = 1.0
+    with pytest.raises(ValueError, match="seizure_half_life_days"):
+        Parameters.model_validate(bad_hl)
+
+    l2_km = params.supply_levels["L2"].max_km
+    assert l2_km is not None
+    hubs = {code for code, city in cities.items() if city.hub}
+    reachable_hubs = {e.source for e in edges if e.km <= l2_km and e.source in hubs}
+    assert reachable_hubs == hubs
+
+    net = Network(cities, edges, params)
+    event = activate(report)
+    assert set(net.spread(event, "ambient")) != set(net.spread(event, "frozen"))
+    local = [net.spread(event, "frozen")["230100"]]
+    day = now.date() + timedelta(days=40)
+    amb = impulse(event, "ambient", local, params, day)[0, 14]
+    frz = impulse(event, "frozen", local, params, day)[0, 14]
+    assert amb > frz
