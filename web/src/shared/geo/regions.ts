@@ -1,4 +1,4 @@
-import source from "./regions.json";
+import source from "./regions.json" with { type: "json" };
 
 export type Position = readonly [lon: number, lat: number];
 export type Line = readonly Position[];

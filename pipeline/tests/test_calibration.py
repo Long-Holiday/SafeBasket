@@ -69,21 +69,24 @@ def test_zero_calibration_coefficient_does_not_hide_reported_exposure(report, re
         national_rate=0.01, province_strength=50, city_strength=50, event_hazard_scale=0.0
     )
     traces = {}
-    impacts = [Impact(event, route, np.full(29, 0.4))]
+    signal, unresolved = 0.4, 0.7
+    impacts = [Impact(event, route, np.full(29, signal))]
     unsupported = series_for(impacts, "冻猪肉", {}, "140100", event.incident_date, fitted)
-    assert unsupported.today_score == 40 and unsupported.calibrated_fail_prob is None
+    assert unsupported.today_score == round(100 * signal)
+    assert unsupported.calibrated_fail_prob is None
     fitted.city_baselines["140100"] = BaselinePosterior(alpha=2, beta=98)
     series = series_for(impacts, "冻猪肉", traces, "140100", event.incident_date, fitted)
     assert series.calibrated_fail_prob == pytest.approx(0.02)
     assert series.calibrated_fail_prob == pytest.approx(series.baseline_fail_prob)
-    assert series.today_score == 40 and event.event_id in traces
+    assert series.today_score == unsupported.today_score and event.event_id in traces
     assert "缺少当地处置确认" in series.point_explanations[14][0].reason
 
     fitted.event_hazard_scale = 1.0
     physical = series_for(impacts, "冻猪肉", {}, "140100", event.incident_date, fitted)
-    impacts[0].unresolved = np.full(29, 0.7)
+    impacts[0].unresolved = np.full(29, unresolved)
     cautious = series_for(impacts, "冻猪肉", {}, "140100", event.incident_date, fitted)
-    assert (physical.today_score, cautious.today_score) == (40, 70)
+    assert physical.today_score == unsupported.today_score
+    assert cautious.today_score == round(100 * unresolved)
     assert cautious.calibrated_fail_prob == physical.calibrated_fail_prob
 
 

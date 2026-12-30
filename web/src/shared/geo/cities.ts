@@ -1,4 +1,4 @@
-import rows from "./cities.json";
+import rows from "./cities.json" with { type: "json" };
 
 export type City = (typeof rows)[number];
 

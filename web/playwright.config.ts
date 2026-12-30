@@ -1,5 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
+process.env.no_proxy = process.env.NO_PROXY = "localhost";
+
 const baseURL = "http://localhost:4173";
 
 export default defineConfig({
