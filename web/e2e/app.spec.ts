@@ -111,14 +111,14 @@ test("点击城市区块在本地判定所属城市，只请求对应城市数�
   expect(errors).toEqual([]);
 });
 
-test("站点禁止抓取和收录，数据不可用时首屏仍显示免责声明", async ({ page, request }) => {
+test("站点允许抓取和收录，数据不可用时首屏仍显示免责声明", async ({ page, request }) => {
   const robots = await request.get("/robots.txt");
-  expect((await robots.text()).trim()).toBe("User-agent: *\nDisallow: /");
+  expect((await robots.text()).trim()).toBe("User-agent: *\nAllow: /");
   const meta = await request.get("/data/meta.json");
-  expect(meta.headers()["x-robots-tag"]).toBe("noindex, nofollow");
+  expect(meta.headers()).not.toHaveProperty("x-robots-tag");
   await page.route("**/data/**", (route) => route.abort());
   await page.goto("/?city=140100");
-  await expect(page.locator('head meta[name="robots"]')).toHaveAttribute("content", "noindex, nofollow");
+  await expect(page.locator('head meta[name="robots"]')).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "数据没加载出来" })).toBeVisible();
   const disclaimer = page.getByRole("banner").getByText(
     "个人学习工具，数据汇总自公开新闻报道，风险曲线为算法推演结果，仅供参考，不构成官方食品安全预警",

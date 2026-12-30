@@ -1,7 +1,6 @@
 /*
   Content-Security-Policy: default-src 'self'; script-src 'self' https://map.qq.com/api/gljs https://apikey.map.qq.com https://confinfo.map.qq.com https://overseactrl.map.qq.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://mapapi.qq.com https://pr.map.qq.com https://*.map.gtimg.com; connect-src 'self' https://mapstyle.qpic.cn/fileupdate/ https://mapapi.qq.com https://pr.map.qq.com https://vectorsdk.map.qq.com https://mapvectors.map.qq.com https://sdkgw.map.qq.com https://*.map.gtimg.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
-  X-Robots-Tag: noindex, nofollow
   Referrer-Policy: strict-origin-when-cross-origin
 
 /assets/*
