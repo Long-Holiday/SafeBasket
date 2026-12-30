@@ -31,6 +31,7 @@ from .extract.deepseek_client import DeepSeek, InvalidExtraction, Unavailable
 from .extract.evidence import confirmed_no_distribution
 from .extract.prefilter import Rules, cluster, reviewable, usable
 from .ingest.news import Reader, collect
+from .ingest.throttle import GoogleThrottle
 from .model.risk_fusion import Forecast
 from .publish.emitter import emit
 from .recording import Recorder, Replay
@@ -122,16 +123,25 @@ def gather(
 
             last = state.meta.last_success
             hours = hours or (48 if last and now - last > timedelta(hours=12) else 24)
+            throttle = GoogleThrottle()
             client = stack.enter_context(
-                httpx.Client(timeout=8, headers={"User-Agent": "SafeBasket/0.1"})
+                httpx.Client(
+                    timeout=8,
+                    headers={"User-Agent": "SafeBasket/0.1"},
+                    event_hooks=throttle.hooks,
+                )
             )
             if record_dir:
                 recorder = Recorder(record_dir)
-                articles, failures = collect(client, rules.queries, hours, raw_dir=recorder.rss)
+                articles, failures = collect(
+                    client, throttle, rules.queries, hours, raw_dir=recorder.rss
+                )
                 recorder.start(now, state, len(rules.queries), failures)
             else:
-                articles, failures = collect(client, rules.queries, hours)
-            reader = Reader(client, stack.enter_context(GoogleDecoder(timeout=8)))
+                articles, failures = collect(client, throttle, rules.queries, hours)
+            decoder = stack.enter_context(GoogleDecoder(timeout=8))
+            decoder.client.event_hooks = throttle.hooks
+            reader = Reader(client, decoder, throttle)
             api = stack.enter_context(
                 OpenAI(api_key=key, base_url="https://api.deepseek.com", timeout=25, max_retries=0)
             )

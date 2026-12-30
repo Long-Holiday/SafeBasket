@@ -13,6 +13,7 @@ from safebasket.extract.deepseek_client import DeepSeek, Unavailable, parse_resu
 from safebasket.extract.evidence import timeline
 from safebasket.extract.prefilter import Rules, cluster
 from safebasket.ingest.news import collect, download
+from safebasket.ingest.throttle import GoogleThrottle
 from safebasket.state.deduplicator import activate, aggregate
 from safebasket.state.repository import Snapshot
 
@@ -21,7 +22,7 @@ def test_rss_isolation_and_url_title_dedup(now):
     def handler(req):
         assert req.url.params["q"].endswith("when:2d")
         if req.url.params["q"].startswith("bad"):
-            return httpx.Response(429)
+            return httpx.Response(404)
         return httpx.Response(
             200,
             text="""<rss version="2.0"><channel><item>
@@ -31,7 +32,7 @@ def test_rss_isolation_and_url_title_dedup(now):
         )
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        articles, errors = collect(client, {"first": "bad", "second": "good"}, 48)
+        articles, errors = collect(client, GoogleThrottle(), {"first": "bad", "second": "good"}, 48)
     (a,) = articles
     assert (
         errors == 1

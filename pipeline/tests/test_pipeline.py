@@ -66,7 +66,7 @@ def test_complete_outage_keeps_last_success_and_catches_up(tmp_path, now, report
     FileStore(state).save(data)
     monkeypatch.setenv("DEEPSEEK_API_KEY", "offline")
 
-    def fail(client, queries, hours):
+    def fail(client, throttle, queries, hours):
         assert hours == 48
         return [], len(queries)
 
