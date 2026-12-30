@@ -46,6 +46,7 @@ from safebasket.model.calibration import (
 )
 from safebasket.model.graph_diffusion import Network
 from safebasket.model.impulse_curve import impulse
+from safebasket.model.screening import screening_scores
 from safebasket.state.deduplicator import activate
 
 type Vector = NDArray[np.float64]
@@ -388,157 +389,6 @@ def _metric_delta(new: EvaluationMetrics, ref: EvaluationMetrics) -> dict[str, f
     }
 
 
-ML_VARIANTS = (
-    "logistic",
-    "random_forest",
-    "gradient_boosting",
-    "physics_gbdt",
-    "lightgbm",
-    "physics_lightgbm",
-    "catboost",
-    "physics_catboost",
-)
-BLEND_BASES = ("physics_gbdt", "physics_lightgbm", "physics_catboost")
-
-
-def _lightgbm(train: Vector, test: Vector, labels: Vector, weights: Vector) -> Vector:
-    import lightgbm as lgb
-
-    model = lgb.train(
-        {
-            "objective": "binary",
-            "learning_rate": 0.05,
-            "num_leaves": 7,
-            "max_depth": 3,
-            "min_data_in_leaf": 10,
-            "min_sum_hessian_in_leaf": 2.0,
-            "lambda_l2": 2.0,
-            "seed": 42,
-            "deterministic": True,
-            "force_col_wise": True,
-            "num_threads": 1,
-            "verbosity": -1,
-        },
-        lgb.Dataset(train, label=labels, weight=weights),
-        num_boost_round=80,
-    )
-    return np.asarray(model.predict(test, num_threads=1), dtype=np.float64)
-
-
-def _catboost(
-    train: NDArray[np.object_],
-    test: NDArray[np.object_],
-    labels: Vector,
-    weights: Vector,
-    categorical_count: int,
-) -> Vector:
-    from catboost import CatBoostClassifier
-
-    if np.all(train == train[0]):
-        return np.full(len(test), np.average(labels, weights=weights), dtype=np.float64)
-    # CatBoost's ordered category statistics count rows, not aggregate batch weights.
-    batches = np.repeat(np.arange(len(train)), weights.astype(np.intp))
-    np.random.default_rng(42).shuffle(batches)
-    model = CatBoostClassifier(
-        iterations=80,
-        learning_rate=0.05,
-        depth=4,
-        boosting_type="Ordered",
-        boost_from_average=True,
-        cat_features=list(range(categorical_count)),
-        random_seed=42,
-        thread_count=1,
-        allow_writing_files=False,
-        verbose=False,
-    )
-    model.fit(train[batches], labels[batches])
-    return np.asarray(model.predict_proba(test, thread_count=1)[:, 1], dtype=np.float64)
-
-
-def _predict_ml(
-    train: list[InspectionRecord],
-    test: list[InspectionRecord],
-    cities: dict[str, City],
-    train_hazards: Vector,
-    test_hazards: Vector,
-    *,
-    screening_only: bool = False,
-) -> dict[str, Vector]:
-    from sklearn.base import clone
-    from sklearn.ensemble import GradientBoostingClassifier, RandomForestRegressor
-    from sklearn.linear_model import LogisticRegression
-    from sklearn.preprocessing import OneHotEncoder
-
-    def features(records: list[InspectionRecord]) -> list[list[str]]:
-        return [
-            [
-                cities[r.adcode].province,
-                r.adcode,
-                r.storage,
-                f"{cities[r.adcode].province}:{r.storage}",
-            ]
-            for r in records
-        ]
-
-    if max(r.inspection_date for r in train) >= min(r.inspection_date for r in test):
-        raise ValueError("Training must precede testing")
-    encoder = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
-    categories = np.asarray(features(train), dtype=object)
-    test_categories = np.asarray(features(test), dtype=object)
-    x = encoder.fit_transform(categories)
-    xt = encoder.transform(test_categories)
-    n = np.array([r.sample_count for r in train], dtype=float)
-    k = np.array([r.fail_count for r in train], dtype=float)
-    if k.sum() in (0, n.sum()):
-        names = ("physics_gbdt",) if screening_only else ML_VARIANTS
-        return {name: np.full(len(test), (k.sum() + 0.5) / (n.sum() + 1)) for name in names}
-
-    weights = np.concatenate([n - k, k])
-    mask = weights > 0
-    rows = np.vstack([x, x])[mask]
-    labels = np.repeat([0.0, 1.0], len(train))[mask]
-    weights = weights[mask]
-    row_hazards = np.tile(train_hazards, 2)[mask]
-    physics_rows = np.column_stack((rows, row_hazards))
-    physics_test = np.column_stack((xt, test_hazards))
-    boosting = GradientBoostingClassifier(
-        n_estimators=80, learning_rate=0.05, max_depth=2, min_samples_leaf=10, random_state=42
-    )
-    hybrid = clone(boosting).fit(physics_rows, labels, sample_weight=weights)
-    hybrid_probs = hybrid.predict_proba(physics_test)[:, 1]
-    if screening_only:
-        return {"physics_gbdt": hybrid_probs}
-    logistic = LogisticRegression(alpha=10.0, tol=1e-8, max_iter=500)
-    for classifier in (logistic, boosting):
-        classifier.fit(rows, labels, sample_weight=weights)
-    forest = RandomForestRegressor(
-        n_estimators=200, bootstrap=False, min_samples_leaf=5, max_features=0.5, random_state=42
-    )
-    forest.fit(x, k / n, sample_weight=n)
-    cat_rows = np.vstack([categories, categories])[mask]
-    cat_count = categories.shape[1]
-    return {
-        "logistic": logistic.predict_proba(xt)[:, 1],
-        "random_forest": forest.predict(xt),
-        "gradient_boosting": boosting.predict_proba(xt)[:, 1],
-        "physics_gbdt": hybrid_probs,
-        "lightgbm": _lightgbm(rows, xt, labels, weights),
-        "physics_lightgbm": _lightgbm(physics_rows, physics_test, labels, weights),
-        "catboost": _catboost(cat_rows, test_categories, labels, weights, cat_count),
-        "physics_catboost": _catboost(
-            np.column_stack((cat_rows, row_hazards)),
-            np.column_stack((test_categories, test_hazards)),
-            labels,
-            weights,
-            cat_count,
-        ),
-    }
-
-
-def screening_blend(calibrated: Vector, physics_model: Vector) -> Vector:
-    return (calibrated + physics_model) / 2.0
-
-
 def _evaluate_real_cv(
     events: list[ActiveEvent],
     inspections: list[InspectionRecord],
@@ -559,7 +409,6 @@ def _evaluate_real_cv(
         for arr in np.array_split(np.arange(len(unique_dates)), eff_folds + 1)
     ]
 
-    hazards = _record_hazards(valid_insp, events, cities, edges, current_params)
     variant_names = (
         "baseline_eb",
         "legacy_uncalibrated",
@@ -567,8 +416,7 @@ def _evaluate_real_cv(
         "current_uncalibrated",
         "current_calibrated",
         "current_calibrated_with_logistics",
-        *ML_VARIANTS,
-        *(f"{name}_blend" for name in BLEND_BASES),
+        "lightgbm",
     )
     preds: dict[str, list[float]] = {name: [] for name in variant_names}
     all_n: list[int] = []
@@ -581,10 +429,8 @@ def _evaluate_real_cv(
     for m in range(1, eff_folds + 1):
         cutoff = blocks[m - 1][-1]
         test_dates = set(blocks[m])
-        tr_idx = [i for i, r in enumerate(valid_insp) if r.inspection_date <= cutoff]
-        te_idx = [i for i, r in enumerate(valid_insp) if r.inspection_date in test_dates]
-        train_insp = [valid_insp[i] for i in tr_idx]
-        test_insp = [valid_insp[i] for i in te_idx]
+        train_insp = [r for r in valid_insp if r.inspection_date <= cutoff]
+        test_insp = [r for r in valid_insp if r.inspection_date in test_dates]
         if not train_insp or not test_insp:
             continue
         train_events = as_of_events(events, cutoff)
@@ -640,9 +486,8 @@ def _evaluate_real_cv(
             }
         )
 
-        h_cur = hazards[te_idx]
         fold_preds = {
-            **_predict_ml(train_insp, test_insp, cities, hazards[tr_idx], h_cur),
+            "lightgbm": screening_scores(train_insp, test_insp, cities),
             "baseline_eb": _predict_inspections(
                 test_insp, events, cities, edges, current_params, raw_eb_cal, use_events=False
             ),
@@ -663,10 +508,7 @@ def _evaluate_real_cv(
             ),
         }
         h_leg = _record_hazards(test_insp, events, cities, edges, legacy_params)
-        for name in BLEND_BASES:
-            fold_preds[f"{name}_blend"] = screening_blend(
-                fold_preds["current_calibrated"], fold_preds[name]
-            )
+        h_cur = _record_hazards(test_insp, events, cities, edges, current_params)
 
         for idx, rec in enumerate(test_insp):
             all_n.append(rec.sample_count)
@@ -768,8 +610,7 @@ def _evaluate_real_cv(
                 "legacy_calibrated",
                 "current_calibrated",
                 "current_calibrated_with_logistics",
-                *ML_VARIANTS,
-                *(f"{name}_blend" for name in BLEND_BASES),
+                "lightgbm",
             )
         }
         per_storage[storage] = {
@@ -784,29 +625,8 @@ def _evaluate_real_cv(
         "folds": fold_summaries,
         "rolling_origin_real_inspections": {k: v.model_dump() for k, v in overall_metrics.items()},
         "comparison_deltas": {
-            "catboost_minus_lightgbm": _metric_delta(
-                overall_metrics["catboost"], overall_metrics["lightgbm"]
-            ),
-            "physics_catboost_minus_catboost": _metric_delta(
-                overall_metrics["physics_catboost"], overall_metrics["catboost"]
-            ),
-            "catboost_blend_minus_current_calibrated": _metric_delta(
-                overall_metrics["physics_catboost_blend"], overall_metrics["current_calibrated"]
-            ),
-            "lightgbm_minus_gradient_boosting": _metric_delta(
-                overall_metrics["lightgbm"], overall_metrics["gradient_boosting"]
-            ),
-            "physics_lightgbm_minus_lightgbm": _metric_delta(
-                overall_metrics["physics_lightgbm"], overall_metrics["lightgbm"]
-            ),
-            "lightgbm_blend_minus_current_calibrated": _metric_delta(
-                overall_metrics["physics_lightgbm_blend"], overall_metrics["current_calibrated"]
-            ),
-            "physics_gbdt_minus_gradient_boosting": _metric_delta(
-                overall_metrics["physics_gbdt"], overall_metrics["gradient_boosting"]
-            ),
-            "blend_minus_current_calibrated": _metric_delta(
-                overall_metrics["physics_gbdt_blend"], overall_metrics["current_calibrated"]
+            "lightgbm_minus_current_calibrated": _metric_delta(
+                overall_metrics["lightgbm"], overall_metrics["current_calibrated"]
             ),
             "current_calibrated_minus_legacy_calibrated": _metric_delta(
                 overall_metrics["current_calibrated"], overall_metrics["legacy_calibrated"]

@@ -5,13 +5,14 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from benchmark_risk_model import _predict_ml, _record_hazards, load_real_dataset, screening_blend
+from benchmark_risk_model import load_real_dataset
 from scipy.stats import rankdata
 
 from safebasket.cli import ROOT, reference
 from safebasket.contracts.calibration import InspectionRecord
 from safebasket.contracts.reference import Storage
 from safebasket.model.calibration import _predict_inspections, as_of_events, fit_calibration
+from safebasket.model.screening import screening_scores
 
 
 def rank_inspections(dataset_dir: Path, day: date) -> dict[str, Any]:
@@ -36,15 +37,10 @@ def rank_inspections(dataset_dir: Path, day: date) -> dict[str, Any]:
     baseline = _predict_inspections(
         candidates, events, cities, edges, params, fitted, use_events=True
     )
-    hazards = _record_hazards(train + candidates, events, cities, edges, params)
-    ml = _predict_ml(
-        train, candidates, cities, hazards[: len(train)], hazards[len(train) :], screening_only=True
-    )
-    scores = screening_blend(baseline, ml["physics_gbdt"])
-    ranks = rankdata(-scores, method="min")
+    ranks = rankdata(-screening_scores(train, candidates, cities), method="min")
     baseline_ranks = rankdata(-baseline, method="min")
     return {
-        "usage": "离线抽检优先级对照，仅覆盖已有历史样本的城市和储运类别，不是食品安全结论",
+        "usage": "LightGBM 离线抽检优先级，仅覆盖已有历史样本的城市和储运类别，不是食品安全结论",
         "as_of": day.isoformat(),
         "inspection_cutoff": cutoff.isoformat(),
         "candidates": [

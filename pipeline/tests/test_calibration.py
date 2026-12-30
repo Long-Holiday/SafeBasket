@@ -31,6 +31,7 @@ from safebasket.model.calibration import (
 from safebasket.model.graph_diffusion import Network
 from safebasket.model.impulse_curve import impulse
 from safebasket.model.risk_fusion import Impact, beta_calibrate, lookup_baseline, series_for
+from safebasket.model.screening import screening_scores
 from safebasket.state.deduplicator import activate
 
 
@@ -572,12 +573,7 @@ def test_lift_splits_tied_risk_by_batch_count():
     assert metrics.top_10pct_lift == pytest.approx(4.0)
 
 
-def test_ml_weights_batches_and_ignores_test_counts(refs, monkeypatch):
-    from pathlib import Path
-
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
-    from benchmark_risk_model import _predict_ml
-
+def test_screening_weights_batches_and_ignores_candidate_counts(refs):
     cities, _, _ = refs
     record = InspectionRecord(
         inspection_date=date(2026, 3, 4),
@@ -588,43 +584,32 @@ def test_ml_weights_batches_and_ignores_test_counts(refs, monkeypatch):
     )
     train = [record, record.model_copy(update={"sample_count": 90, "fail_count": 0})]
     test = [r.model_copy(update={"inspection_date": date(2026, 4, 1)}) for r in train]
-    hazard = np.array([0.0, 0.8])
-    predictions = _predict_ml(train, test, cities, np.zeros(2), hazard)
-    for p in predictions.values():
-        np.testing.assert_allclose(p, [0.02, 0.02], atol=1e-6)
+    np.testing.assert_allclose(screening_scores(train, test, cities), [0.02, 0.02], atol=1e-6)
     with pytest.raises(ValueError, match="precede"):
-        _predict_ml(test, train, cities, hazard, hazard)
-
-    repeated = train * 60
-    train_hazards = np.tile(hazard[::-1], len(repeated) // 2)
-    fitted = _predict_ml(repeated, test, cities, train_hazards, hazard)
-    for plain, hybrid in (
-        ("gradient_boosting", "physics_gbdt"),
-        ("lightgbm", "physics_lightgbm"),
-        ("catboost", "physics_catboost"),
-    ):
-        assert fitted[plain][0] == fitted[plain][1]
-        assert fitted[hybrid][0] < fitted[hybrid][1]
-    screened = _predict_ml(repeated, test, cities, train_hazards, hazard, screening_only=True)
-    np.testing.assert_array_equal(screened["physics_gbdt"], fitted["physics_gbdt"])
+        screening_scores(train, train, cities)
 
 
-def test_catboost_category_statistics_use_batch_counts_and_handle_new_cities(monkeypatch):
-    from pathlib import Path
-
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
-    from benchmark_risk_model import _catboost
-
-    cities = np.array([["甲"], ["乙"], ["丙"]], dtype=object)
-    predictions = _catboost(
-        np.vstack([cities, cities]),
-        np.vstack([cities, [["丁"]]]),
-        np.repeat([0.0, 1.0], 3),
-        np.array([990, 900, 600, 10, 100, 400], dtype=float),
-        categorical_count=1,
-    )
-    assert 0 < predictions[0] < predictions[1] < predictions[2] < 1
-    assert 0 < predictions[3] < 1
+def test_screening_new_city_does_not_change_existing_ranks(refs):
+    cities, _, _ = refs
+    first, second, unseen = list(cities)[:3]
+    train = [
+        InspectionRecord(
+            inspection_date=date(2026, 3, day),
+            adcode=code,
+            storage="ambient",
+            sample_count=100,
+            fail_count=fails,
+        )
+        for day in range(1, 21)
+        for code, fails in [(first, 1), (second, 10)]
+    ]
+    test = [
+        train[0].model_copy(update={"adcode": code, "inspection_date": date(2026, 4, 1)})
+        for code in (first, second, unseen)
+    ]
+    scores = screening_scores(train, test, cities)
+    np.testing.assert_allclose(scores[:2], screening_scores(train, test[:2], cities))
+    assert scores[0] < scores[1] and np.isfinite(scores[2])
 
 
 def test_real_inspection_dataset_integrity_and_benchmark(refs):
