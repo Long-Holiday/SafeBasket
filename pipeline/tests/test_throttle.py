@@ -7,12 +7,12 @@ import pytest
 import yaml
 from googlenewsdecoder import GoogleDecoder
 
-from safebasket.cli import ROOT
 from safebasket.contracts.event import Source
 from safebasket.ingest import throttle as module
 from safebasket.ingest.bing import Bing
 from safebasket.ingest.google import Google, spans
 from safebasket.ingest.news import Reader, collect
+from safebasket.reference import ROOT
 
 ARTICLE = "https://news.google.com/rss/articles/opaque"
 TITLE = "哈尔滨冷库查获过期猪肉，已封存！"

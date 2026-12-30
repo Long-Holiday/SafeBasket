@@ -8,11 +8,13 @@ from typing import Any
 from benchmark_risk_model import load_real_dataset
 from scipy.stats import rankdata
 
-from safebasket.cli import ROOT, reference
 from safebasket.contracts.calibration import InspectionRecord
 from safebasket.contracts.reference import Storage
-from safebasket.model.calibration import _predict_inspections, as_of_events, fit_calibration
+from safebasket.model.backtest import predict_inspections
+from safebasket.model.calibration import fit_calibration
+from safebasket.model.hazard import as_of_events
 from safebasket.model.screening import screening_scores
+from safebasket.reference import ROOT, reference
 
 
 def rank_inspections(dataset_dir: Path, day: date) -> dict[str, Any]:
@@ -34,7 +36,7 @@ def rank_inspections(dataset_dir: Path, day: date) -> dict[str, Any]:
     fitted = fit_calibration(
         as_of_events(events, cutoff), train, cities, freight, params, fitted_at=cutoff
     )
-    baseline = _predict_inspections(
+    baseline = predict_inspections(
         candidates, events, cities, freight, params, fitted, use_events=True
     )
     ranks = rankdata(-screening_scores(train, candidates, cities), method="min")

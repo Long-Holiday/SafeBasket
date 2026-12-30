@@ -1,10 +1,10 @@
 import json
 from collections.abc import Iterator
 
-from safebasket.cli import ROOT, reference
 from safebasket.contracts.event import ActiveEvent
 from safebasket.contracts.reference import NATION, Storage
 from safebasket.model.graph_diffusion import Network
+from safebasket.reference import ROOT, reference
 
 
 def hidden_destinations() -> Iterator[tuple[ActiveEvent, Storage, str]]:

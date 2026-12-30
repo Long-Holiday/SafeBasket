@@ -12,7 +12,6 @@ import numpy as np
 from numpy.typing import NDArray
 from pydantic import TypeAdapter
 
-from safebasket.cli import ROOT, reference
 from safebasket.contracts.calibration import (
     EvaluationMetrics,
     InspectionRecord,
@@ -21,17 +20,13 @@ from safebasket.contracts.calibration import (
 from safebasket.contracts.event import ActiveEvent, Alert, Food, Incident, Report, Source
 from safebasket.contracts.freight import FlowKernels, Freight
 from safebasket.contracts.reference import STORAGES, City, Parameters, Storage
-from safebasket.model.calibration import (
-    _predict_inspections,
-    _predict_uncalibrated_physics,
-    _prepare_terms,
-    _raw_hazards_for_records,
-    as_of_events,
-    evaluate_predictions,
-    fit_calibration,
-    fit_empirical_bayes,
+from safebasket.model.backtest import (
+    predict_inspections,
+    predict_uncalibrated_physics,
     rolling_origin_evaluate,
 )
+from safebasket.model.calibration import fit_calibration
+from safebasket.model.empirical_bayes import fit_empirical_bayes
 from safebasket.model.flow_kernel import (
     fit_kernels,
     mean_log_share,
@@ -40,8 +35,11 @@ from safebasket.model.flow_kernel import (
 )
 from safebasket.model.freight import FreightCosts
 from safebasket.model.graph_diffusion import Network
+from safebasket.model.hazard import as_of_events, prepare_terms, raw_hazards_for_records
 from safebasket.model.impulse_curve import impulse
+from safebasket.model.metrics import evaluate_predictions
 from safebasket.model.screening import screening_scores
+from safebasket.reference import ROOT, reference
 from safebasket.state.deduplicator import activate
 
 type Vector = NDArray[np.float64]
@@ -172,8 +170,8 @@ def _record_hazards(
         by_storage[rec.storage].append(idx)
     for storage, idxs in by_storage.items():
         sub = [records[i] for i in idxs]
-        terms = _prepare_terms(sub, storage, events, net, params)
-        hz = _raw_hazards_for_records(terms, 1.0, 1.0, params.media_coverage.prior_elasticity)
+        terms = prepare_terms(sub, storage, events, net, params)
+        hz = raw_hazards_for_records(terms, 1.0, 1.0, params.media_coverage.prior_elasticity)
         for pos, orig_i in enumerate(idxs):
             out[orig_i] = float(hz[pos])
     return out
@@ -271,13 +269,13 @@ def _evaluate_real_cv(
 
         fold_preds = {
             "lightgbm": screening_scores(train_insp, test_insp, cities),
-            "baseline_eb": _predict_inspections(
+            "baseline_eb": predict_inspections(
                 test_insp, events, cities, freight, params, raw_eb_cal, use_events=False
             ),
-            "uncalibrated": _predict_uncalibrated_physics(
+            "uncalibrated": predict_uncalibrated_physics(
                 test_insp, train_insp, events, cities, causal, params
             ),
-            "calibrated": _predict_inspections(
+            "calibrated": predict_inspections(
                 test_insp, events, cities, freight, params, cal, use_events=True
             ),
         }

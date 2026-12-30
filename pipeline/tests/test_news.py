@@ -8,7 +8,6 @@ import yaml
 from openai import OpenAI
 from pydantic import ValidationError
 
-from safebasket.cli import ROOT, allowance, process
 from safebasket.contracts.event import Alert, Finding, Food, Incident, Report, Source
 from safebasket.contracts.reference import NATION
 from safebasket.extract.deepseek_client import (
@@ -23,7 +22,9 @@ from safebasket.extract.prefilter import Rules, cluster, reviewable
 from safebasket.ingest.feed import parse_rss
 from safebasket.ingest.news import download
 from safebasket.model.risk_fusion import Forecast
+from safebasket.pipeline import allowance, process
 from safebasket.recording import Recorder, Replay
+from safebasket.reference import ROOT
 from safebasket.state.deduplicator import activate, aggregate
 from safebasket.state.repository import Snapshot
 

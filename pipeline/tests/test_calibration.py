@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from pydantic import TypeAdapter
 
-from safebasket.cli import parser, run
+from safebasket.cli import parser
 from safebasket.contracts.calibration import (
     BaselinePosterior,
     BetaCalibratorParams,
@@ -17,19 +17,15 @@ from safebasket.contracts.calibration import (
 from safebasket.contracts.event import ActiveEvent, Food, Report, Source
 from safebasket.contracts.output import TODAY, CityRiskPayload, MetaPayload
 from safebasket.contracts.reference import STORAGES
-from safebasket.model.calibration import (
-    _fit_weighted_eb,
-    as_of_events,
-    evaluate_predictions,
-    fit_beta_calibration,
-    fit_calibration,
-    fit_empirical_bayes,
-    rolling_origin_evaluate,
-)
+from safebasket.model.backtest import rolling_origin_evaluate
+from safebasket.model.calibration import fit_beta_calibration, fit_calibration
+from safebasket.model.empirical_bayes import fit_empirical_bayes, fit_weighted_eb
 from safebasket.model.flow_kernel import fit_kernels, source_shares
 from safebasket.model.freight import FreightCosts
 from safebasket.model.graph_diffusion import Network
+from safebasket.model.hazard import as_of_events
 from safebasket.model.impulse_curve import EventSignal, impulse
+from safebasket.model.metrics import evaluate_predictions
 from safebasket.model.risk_fusion import (
     Forecast,
     Impact,
@@ -38,6 +34,7 @@ from safebasket.model.risk_fusion import (
     series_for,
 )
 from safebasket.model.screening import screening_scores
+from safebasket.pipeline import run
 from safebasket.state.deduplicator import activate
 
 
@@ -164,7 +161,7 @@ def test_inner_fold_cannot_inherit_unseen_province_or_city(refs):
         province_baselines=provinces,
         city_baselines=posts,
     )
-    fold = _fit_weighted_eb([training], np.ones(1), full)
+    fold = fit_weighted_eb([training], np.ones(1), full)
     assert lookup_baseline(future.adcode, fold).mean == pytest.approx(1.5 / 201)
     assert "14" not in fold.province_baselines and "140100" not in fold.city_baselines
 
@@ -644,7 +641,7 @@ def test_real_inspection_dataset_integrity_and_benchmark(refs):
         sys.path.insert(0, scripts_dir)
     from benchmark_risk_model import _record_hazards, load_real_dataset
 
-    from safebasket.cli import ROOT
+    from safebasket.reference import ROOT
 
     cities, freight, params = refs
     dataset_dir = ROOT / "data_ref/real_inspections"

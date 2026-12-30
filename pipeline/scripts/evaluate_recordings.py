@@ -7,11 +7,12 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, TypeAdapter
 
-from safebasket.cli import ROOT, gather, reference
 from safebasket.contracts.event import FoodName, Link, Report
 from safebasket.contracts.reference import Adcode, City
 from safebasket.extract.prefilter import Rules
+from safebasket.pipeline import gather
 from safebasket.recording import Replay
+from safebasket.reference import ROOT, reference
 
 
 class Review(BaseModel):

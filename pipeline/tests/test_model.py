@@ -18,8 +18,8 @@ from safebasket.contracts.event import (
 from safebasket.contracts.output import TODAY
 from safebasket.contracts.reference import LEVELS, NATION, STORAGES, Parameters
 from safebasket.extract.evidence import confirmed_no_distribution
-from safebasket.model.calibration import _prepare_terms, _raw_hazards_for_records, as_of_events
 from safebasket.model.graph_diffusion import Network
+from safebasket.model.hazard import as_of_events, prepare_terms, raw_hazards_for_records
 from safebasket.model.impulse_curve import (
     effective_seizure_half_life,
     event_signal,
@@ -100,7 +100,7 @@ def test_destination_control_is_sourced_dated_and_city_specific(report, refs, no
         )
         for code in ("140100", "220100")
     ]
-    terms = _prepare_terms(records, "frozen", [event], net, refs[2])
+    terms = prepare_terms(records, "frozen", [event], net, refs[2])
     assert [row[0].seizure_elapsed for row in terms] == [1.0, None]
 
 
@@ -602,8 +602,8 @@ def test_attribution_floor_and_calibration_parity(report, refs):
                     )
                     for code in list(spread)[:5]
                 ]
-                terms = _prepare_terms(recs, st, [ev], net, params)
-                h_cal = _raw_hazards_for_records(
+                terms = prepare_terms(recs, st, [ev], net, params)
+                h_cal = raw_hazards_for_records(
                     terms, 1.0, 1.0, params.media_coverage.prior_elasticity
                 )
                 routes = [spread[r.adcode].propagation for r in recs]

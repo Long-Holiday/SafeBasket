@@ -4,10 +4,10 @@ from datetime import date
 
 from benchmark_risk_model import load_real_dataset
 
-from safebasket.cli import ROOT, reference
 from safebasket.contracts.output import TODAY
 from safebasket.model.graph_diffusion import Network
 from safebasket.model.impulse_curve import event_signal
+from safebasket.reference import ROOT, reference
 
 
 def main() -> None:

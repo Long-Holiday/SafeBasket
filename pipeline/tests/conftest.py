@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from safebasket.cli import ROOT, reference
 from safebasket.contracts.event import Alert, Article, Incident, Report, Source
+from safebasket.reference import ROOT, reference
 
 
 @pytest.fixture(scope="session")

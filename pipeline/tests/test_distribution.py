@@ -12,8 +12,8 @@ from safebasket.contracts.event import (
     Source,
 )
 from safebasket.contracts.output import TODAY
-from safebasket.model.calibration import _prepare_terms, _raw_hazards_for_records, as_of_events
 from safebasket.model.distribution import release_flows
+from safebasket.model.hazard import as_of_events, prepare_terms, raw_hazards_for_records
 from safebasket.model.impulse_curve import impulse
 from safebasket.model.risk_fusion import Forecast
 from safebasket.state.deduplicator import activate
@@ -110,8 +110,8 @@ def test_daily_cohorts_equal_single_release_average_and_match_calibration(chain,
         record = InspectionRecord(
             inspection_date=day, adcode=code, storage=storage, sample_count=1, fail_count=0
         )
-        terms = _prepare_terms([record], storage, [event], forecast.network, refs[2])
-        hazard = _raw_hazards_for_records(terms, 1.0, 1.0, refs[2].media_coverage.prior_elasticity)
+        terms = prepare_terms([record], storage, [event], forecast.network, refs[2])
+        hazard = raw_hazards_for_records(terms, 1.0, 1.0, refs[2].media_coverage.prior_elasticity)
         assert -np.expm1(-hazard[0]) == pytest.approx(impact.values[TODAY])
 
 

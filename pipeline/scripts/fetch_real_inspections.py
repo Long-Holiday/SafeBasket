@@ -18,7 +18,6 @@ from typing import Any
 
 import httpx
 
-from safebasket.cli import ROOT, reference
 from safebasket.contracts.calibration import InspectionRecord, LogisticsFlowRecord
 from safebasket.contracts.event import (
     BROAD_FOODS,
@@ -30,6 +29,7 @@ from safebasket.contracts.event import (
     clean_url,
 )
 from safebasket.contracts.reference import City, Level, Storage
+from safebasket.reference import ROOT, reference
 from safebasket.state.deduplicator import activate
 
 USER_AGENT = (

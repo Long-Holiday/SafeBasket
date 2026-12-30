@@ -4,7 +4,7 @@ from datetime import timedelta
 import pytest
 from pydantic import ValidationError
 
-from safebasket.cli import parser, run
+from safebasket.cli import parser
 from safebasket.contracts.event import Food
 from safebasket.contracts.output import (
     CityRiskPayload,
@@ -14,6 +14,7 @@ from safebasket.contracts.output import (
     TimelinePayload,
 )
 from safebasket.contracts.reference import NATION
+from safebasket.pipeline import run
 from safebasket.state.deduplicator import activate
 from safebasket.state.repository import FileStore, Snapshot
 
@@ -75,7 +76,7 @@ def test_complete_outage_keeps_last_success_and_catches_up(tmp_path, now, report
         assert hours == 48
         return [], len(queries)
 
-    monkeypatch.setattr("safebasket.cli.collect", fail)
+    monkeypatch.setattr("safebasket.pipeline.collect", fail)
     args = parser().parse_args(
         ["run", "--state-dir", str(state), "--out-dir", str(tmp_path / "data")]
     )
@@ -215,7 +216,7 @@ def test_queries_option_filters_groups_and_rejects_unknown(tmp_path, now, monkey
         seen.append(list(queries))
         return [], 0
 
-    monkeypatch.setattr("safebasket.cli.collect", fake_collect)
+    monkeypatch.setattr("safebasket.pipeline.collect", fake_collect)
     args = parser().parse_args(
         [
             "run",

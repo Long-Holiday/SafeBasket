@@ -5,9 +5,10 @@ import httpx
 import pytest
 import yaml
 
-from safebasket import cli
+from safebasket.cli import parser
 from safebasket.extract.deepseek_client import SYSTEM
 from safebasket.ingest.news import Reader
+from safebasket.pipeline import run
 from safebasket.state.repository import FileStore
 
 
@@ -52,9 +53,9 @@ def test_record_replays_raw_retries_without_network_or_budget(tmp_path, now, mon
     monkeypatch.setenv("DEEPSEEK_API_KEY", "example-secret")
     monkeypatch.setenv("MAX_LLM_CALLS_PER_RUN", "2")
     monkeypatch.setenv("MAX_DAILY_COST_CNY", "1")
-    args = cli.parser().parse_args(["run", "--record", str(directory)])
+    args = parser().parse_args(["run", "--record", str(directory)])
     rules = yaml.safe_load((args.ref_dir / "rss_queries.yaml").read_bytes())
-    live = cli.run(args, now)
+    live = run(args, now)
     assert live.active_event_count == 1 and live.pipeline_status == "healthy"
     assert FileStore(directory / "online/state").load().meta.tokens == 240
     assert len(list((directory / "rss").glob("*.xml"))) == len(rules["queries"])
@@ -69,22 +70,22 @@ def test_record_replays_raw_retries_without_network_or_budget(tmp_path, now, mon
     )
     assert "example-secret" not in raw and len(calls) == 2
     with pytest.raises(FileExistsError):
-        cli.run(args, now)
+        run(args, now)
     assert len(calls) == 2
 
     def block(*args, **kwargs):
         pytest.fail("Unexpected network client during replay")
 
-    again = cli.parser().parse_args(["run", "--reextract", str(directory)])
+    again = parser().parse_args(["run", "--reextract", str(directory)])
     monkeypatch.setattr("googlenewsdecoder.GoogleDecoder", block)
-    assert cli.run(again, now).active_event_count == 1 and len(calls) == 3
+    assert run(again, now).active_event_count == 1 and len(calls) == 3
     calls.pop()
     monkeypatch.setattr(httpx, "Client", block)
     monkeypatch.setattr("openai.OpenAI", block)
     monkeypatch.setattr("googlenewsdecoder.GoogleDecoder", block)
     monkeypatch.setenv("MAX_LLM_CALLS_PER_RUN", "0")
-    replay = cli.parser().parse_args(["run", "--replay", str(directory)])
-    assert cli.run(replay, now + timedelta(days=90)) == live
+    replay = parser().parse_args(["run", "--replay", str(directory)])
+    assert run(replay, now + timedelta(days=90)) == live
     assert FileStore(directory / "replay/state").load().meta.tokens == 0
     for name in (
         "data/meta.json",
@@ -98,9 +99,9 @@ def test_record_replays_raw_retries_without_network_or_budget(tmp_path, now, mon
     assert log.read_text() == raw
     log.write_text(raw.replace("新华社", "另一媒体"))
     with pytest.raises(ValueError, match="input mismatch"):
-        cli.run(replay, now)
+        run(replay, now)
     log.write_text("")
-    failed = cli.run(replay, now)
+    failed = run(replay, now)
     assert failed.pipeline_status == "degraded_llm" and failed.active_event_count == 0
     assert len(FileStore(directory / "replay/state").load().pending) == 1
     assert len(calls) == 2
