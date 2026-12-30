@@ -517,6 +517,34 @@ def test_secondary_redistribution_toggle_suppresses_l2_spill(refs, report):
     )
 
 
+def test_lift_splits_tied_risk_by_batch_count():
+    metrics = evaluate_predictions(
+        np.array([0.2, 0.2, 0.01]), np.array([5.0, 15.0, 80.0]), np.array([0.0, 4.0, 1.0])
+    )
+    assert metrics.top_10pct_lift == pytest.approx(4.0)
+
+
+def test_ml_weights_batches_and_ignores_test_counts(refs, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    from benchmark_risk_model import _predict_ml
+
+    cities, _, _ = refs
+    record = InspectionRecord(
+        inspection_date=date(2026, 3, 4),
+        adcode=next(iter(cities)),
+        storage="ambient",
+        sample_count=10,
+        fail_count=2,
+    )
+    train = [record, record.model_copy(update={"sample_count": 90, "fail_count": 0})]
+    test = [r.model_copy(update={"inspection_date": date(2026, 4, 1)}) for r in train]
+    predictions = _predict_ml(train, test, cities)
+    for p in predictions.values():
+        np.testing.assert_allclose(p, [0.02, 0.02], atol=1e-6)
+
+
 def test_real_inspection_dataset_integrity_and_benchmark(refs):
     import sys
     from pathlib import Path

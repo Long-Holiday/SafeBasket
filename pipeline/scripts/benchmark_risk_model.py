@@ -388,6 +388,56 @@ def _metric_delta(new: EvaluationMetrics, ref: EvaluationMetrics) -> dict[str, f
     }
 
 
+ML_VARIANTS = ("logistic", "random_forest", "gradient_boosting")
+
+
+def _predict_ml(
+    train: list[InspectionRecord], test: list[InspectionRecord], cities: dict[str, City]
+) -> dict[str, Vector]:
+    from sklearn.ensemble import GradientBoostingClassifier, RandomForestRegressor
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.preprocessing import OneHotEncoder
+
+    def features(records: list[InspectionRecord]) -> list[list[str]]:
+        return [
+            [
+                cities[r.adcode].province,
+                r.adcode,
+                r.storage,
+                f"{cities[r.adcode].province}:{r.storage}",
+            ]
+            for r in records
+        ]
+
+    encoder = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
+    x = encoder.fit_transform(features(train))
+    xt = encoder.transform(features(test))
+    n = np.array([r.sample_count for r in train], dtype=float)
+    k = np.array([r.fail_count for r in train], dtype=float)
+    if k.sum() in (0, n.sum()):
+        return {name: np.full(len(test), (k.sum() + 0.5) / (n.sum() + 1)) for name in ML_VARIANTS}
+
+    weights = np.concatenate([n - k, k])
+    mask = weights > 0
+    rows = np.vstack([x, x])[mask]
+    labels = np.repeat([0, 1], len(train))[mask]
+    logistic = LogisticRegression(alpha=10.0, tol=1e-8, max_iter=500)
+    boosting = GradientBoostingClassifier(
+        n_estimators=80, learning_rate=0.05, max_depth=2, min_samples_leaf=10, random_state=42
+    )
+    for classifier in (logistic, boosting):
+        classifier.fit(rows, labels, sample_weight=weights[mask])
+    forest = RandomForestRegressor(
+        n_estimators=200, bootstrap=False, min_samples_leaf=5, max_features=0.5, random_state=42
+    )
+    forest.fit(x, k / n, sample_weight=n)
+    return {
+        "logistic": logistic.predict_proba(xt)[:, 1],
+        "random_forest": forest.predict(xt),
+        "gradient_boosting": boosting.predict_proba(xt)[:, 1],
+    }
+
+
 def _evaluate_real_cv(
     events: list[ActiveEvent],
     inspections: list[InspectionRecord],
@@ -415,6 +465,7 @@ def _evaluate_real_cv(
         "current_uncalibrated",
         "current_calibrated",
         "current_calibrated_with_logistics",
+        *ML_VARIANTS,
     )
     preds: dict[str, list[float]] = {name: [] for name in variant_names}
     all_n: list[int] = []
@@ -485,6 +536,7 @@ def _evaluate_real_cv(
         )
 
         fold_preds = {
+            **_predict_ml(train_insp, test_insp, cities),
             "baseline_eb": _predict_inspections(
                 test_insp, events, cities, edges, current_params, raw_eb_cal, use_events=False
             ),
@@ -516,9 +568,15 @@ def _evaluate_real_cv(
             for name in variant_names:
                 preds[name].append(float(fold_preds[name][idx]))
 
+        fold_n = np.array([r.sample_count for r in test_insp], dtype=float)
+        fold_k = np.array([r.fail_count for r in test_insp], dtype=float)
         fold_summaries.append(
             {
                 "fold": m,
+                "log_loss": {
+                    name: evaluate_predictions(p, fold_n, fold_k).log_loss
+                    for name, p in fold_preds.items()
+                },
                 "train_cutoff": cutoff.isoformat(),
                 "test_date_range": [min(test_dates).isoformat(), max(test_dates).isoformat()],
                 "train_events": len(train_events),
@@ -601,6 +659,7 @@ def _evaluate_real_cv(
                 "legacy_calibrated",
                 "current_calibrated",
                 "current_calibrated_with_logistics",
+                *ML_VARIANTS,
             )
         }
         per_storage[storage] = {

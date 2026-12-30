@@ -583,11 +583,12 @@ def _top_k_lift(probs: Vector, samples: Vector, fails: Vector, frac: float = 0.1
         return None
     base_rate = total_k / total_n
     order = np.argsort(-probs, kind="mergesort")
+    starts = np.r_[0, np.flatnonzero(np.diff(probs[order])) + 1]
+    group_n = np.add.reduceat(samples[order], starts)
+    group_k = np.add.reduceat(fails[order], starts)
     rem = budget
     top_k = 0.0
-    for idx in order:
-        n_i = float(samples[idx])
-        k_i = float(fails[idx])
+    for n_i, k_i in zip(group_n, group_k, strict=True):
         if n_i <= 0:
             continue
         take = min(rem, n_i)
