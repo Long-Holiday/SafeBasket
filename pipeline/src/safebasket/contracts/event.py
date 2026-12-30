@@ -21,7 +21,7 @@ from .reference import Contract, Level, Location, Storage, Text, Unit
 CST = timezone(timedelta(hours=8))
 MAX_TEXT_CHARS = 8000
 BROAD_FOODS = frozenset(
-    "食品 食材 食物 农产品 蔬菜 叶菜 果蔬 水果 肉 肉类 肉制品 水产 水产品 海鲜 冻品 生鲜 熟食 粮油".split()
+    "食品 食材 食物 农产品 蔬菜 叶菜 果蔬 水果 肉 肉类 肉制品 水产 水产品 海鲜 冻品 生鲜 熟食 粮油 餐具 餐饮具".split()
 )
 
 
@@ -117,21 +117,33 @@ def merge_foods(foods: list[Food]) -> list[Food]:
     return list(merged.values())
 
 
-class Incident(Contract):
+class Finding(Contract):
     title_concise: Text
-    incident_date: date
-    exposure_or_seizure_date: date | None
-    is_seized_or_recalled: StrictBool
     foods: Annotated[list[Food], Field(min_length=1), AfterValidator(merge_foods)]
     subjects: list[Text] = []
     hazard_type: Text
     hazard_severity: StrictInt = Field(ge=1, le=5)
     supply_chain_level: Level
+    plain_summary_for_elderly: Text
+
+    @property
+    def food_names(self) -> list[str]:
+        return [food.name for food in self.foods]
+
+    @property
+    def undescribed_foods(self) -> list[str]:
+        text = self.title_concise + self.plain_summary_for_elderly
+        return [f.name for f in self.foods if f.name not in text and f.mention not in text]
+
+
+class Incident(Finding):
+    incident_date: date
+    exposure_or_seizure_date: date | None
+    is_seized_or_recalled: StrictBool
     origin_location: Location
     explicit_destinations: list[Location]
     involved_volume_kg: float | None = Field(ge=0)
     volume_tier: Tier
-    plain_summary_for_elderly: Text
     confidence: Unit
 
     @model_validator(mode="after")
@@ -143,10 +155,6 @@ class Incident(Contract):
         return self
 
     @property
-    def food_names(self) -> list[str]:
-        return [food.name for food in self.foods]
-
-    @property
     def storages(self) -> set[Storage]:
         return {food.storage for food in self.foods}
 
@@ -156,6 +164,15 @@ class Alert(Incident):
     event_type: Literal["active_incident"]
     reject_reason: None = None
     frozen_distribution_newly_confirmed: StrictBool = False
+    other_findings: list[Finding] = []
+
+    @model_validator(mode="after")
+    def findings_describe_their_own_foods(self) -> Self:
+        findings: list[Finding] = [self, *self.other_findings]
+        names = [name for finding in findings for name in finding.undescribed_foods]
+        if self.other_findings and names:
+            raise ValueError(f"Foods missing from the title or summary of their finding: {names}")
+        return self
 
 
 class Rejected(Contract):
@@ -193,7 +210,7 @@ class ActiveEvent(Report):
 class EventExtractor(Protocol):
     def extract(
         self, article: Article, today: date, known: Mapping[str, Storage]
-    ) -> Incident | None: ...
+    ) -> list[Incident]: ...
 
 
 def catalogue(incidents: Iterable[Incident]) -> dict[str, Storage]:

@@ -101,7 +101,7 @@ class Replay:
 
     def extract(
         self, article: Article, today: date, known: Mapping[str, Storage]
-    ) -> Incident | None:
+    ) -> list[Incident]:
         attempts = self.responses.get(article.source.key)
         if not attempts:
             raise Unavailable(f"No recorded response for {article.source.key}")

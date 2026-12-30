@@ -9,7 +9,7 @@ from openai import OpenAI
 from pydantic import ValidationError
 
 from safebasket.cli import ROOT, allowance, process
-from safebasket.contracts.event import Food, Incident, Source
+from safebasket.contracts.event import Finding, Food, Incident, Report, Source
 from safebasket.extract.deepseek_client import (
     DeepSeek,
     InvalidExtraction,
@@ -20,9 +20,16 @@ from safebasket.extract.evidence import timeline
 from safebasket.extract.prefilter import Rules, cluster
 from safebasket.ingest.feed import parse_rss
 from safebasket.ingest.news import download
+from safebasket.model.risk_fusion import Forecast
 from safebasket.recording import Recorder
 from safebasket.state.deduplicator import activate, aggregate
 from safebasket.state.repository import Snapshot
+
+
+def extract_one(alert, article, refs, now):
+    incidents = parse_result(alert.model_dump_json(), article, now.date(), refs[0], {})
+    assert len(incidents) <= 1
+    return next(iter(incidents), None)
 
 
 def test_url_title_dedup(now):
@@ -80,7 +87,7 @@ def test_raw_page_is_archived_for_later_reprocessing(tmp_path):
 
 def test_evidence_gates(alert, article, refs, now):
     def parse():
-        return parse_result(alert.model_dump_json(), article, now.date(), refs[0], {})
+        return extract_one(alert, article, refs, now)
 
     alert.origin_location.adcode = "110000"
     alert.supply_chain_level = "L1"
@@ -98,7 +105,7 @@ def test_evidence_gates(alert, article, refs, now):
         "event_type": "rumor_debunk",
         "reject_reason": "辟谣",
     }
-    assert parse_result(json.dumps(rejection), article, now.date(), refs[0], {}) is None
+    assert parse_result(json.dumps(rejection), article, now.date(), refs[0], {}) == []
 
 
 def test_article_dates_distinguish_coverage_from_enforcement(article):
@@ -125,24 +132,24 @@ def test_grounding_county_destinations_control_and_weight(article, alert, refs, 
     alert.foods = [Food(name="冻猪肉", mention="冻肉", storage="frozen")]
     alert.origin_location = refs[0]["410200"].location()
     alert.explicit_destinations.append(refs[0]["310000"].location())
-    event = parse_result(alert.model_dump_json(), article, now.date(), refs[0], {})
+    event = extract_one(alert, article, refs, now)
     assert event.origin_location.adcode == "410200"
     assert [d.adcode for d in event.explicit_destinations] == ["140100"]
     assert not event.is_seized_or_recalled and event.exposure_or_seizure_date is None
     assert event.involved_volume_kg == 48000
     article.body = "12月24日，通许县冷库查获问题冻肉，追回540公斤，另查扣225公斤。"
     alert.involved_volume_kg = 765
-    event = parse_result(alert.model_dump_json(), article, now.date(), refs[0], {})
+    event = extract_one(alert, article, refs, now)
     assert event.involved_volume_kg is None and not event.explicit_destinations
     article.title = "鼓楼区冷库查获问题冻肉"
     article.body = "12月24日，鼓楼区冷库查获问题冻肉。"
-    assert parse_result(alert.model_dump_json(), article, now.date(), refs[0], {}) is None
+    assert extract_one(alert, article, refs, now) is None
     article.title = "通许县通报"
     article.body = "近日，通许县通报冻肉抽检不合格。"
     alert.incident_date = now.date()
     alert.is_seized_or_recalled = False
     alert.exposure_or_seizure_date = None
-    assert parse_result(alert.model_dump_json(), article, now.date(), refs[0], {}) is None
+    assert extract_one(alert, article, refs, now) is None
 
 
 def test_publication_date_repair_requires_one_local_action_for_the_food(article, alert, refs, now):
@@ -153,7 +160,7 @@ def test_publication_date_repair_requires_one_local_action_for_the_food(article,
     article.body = "12月29日，哈尔滨市发布情况通报。12月25日哈尔滨市执法人员查获冷链冻猪排。"
 
     def parse():
-        return parse_result(alert.model_dump_json(), article, now.date(), refs[0], {})
+        return extract_one(alert, article, refs, now)
 
     assert parse().incident_date == date(2026, 12, 25)
     article.body = article.body.replace("冷链冻猪排", "水产品") + "冷链冻猪排价格平稳。"
@@ -315,10 +322,110 @@ def test_named_business_links_reports_with_different_hazard_labels(report, now):
     assert sorted(len(e.media_sources) for e in events) == [1, 2]
 
 
+@pytest.fixture
+def roundup(alert, article, refs):
+    def finding(shop, name, mention, problem, hazard, severity, level, storage):
+        text = f"{shop}的{mention}{problem}"
+        return Finding(
+            title_concise=text,
+            foods=[Food(name=name, mention=mention, storage=storage)],
+            subjects=[shop],
+            hazard_type=hazard,
+            hazard_severity=severity,
+            supply_chain_level=level,
+            plain_summary_for_elderly=text + "。",
+        )
+
+    sausage = finding(
+        "丰盛隆肉类制品厂", "广式腊肠", "广式腊肠", "检出氯霉素", "residue", 3, "L2", "ambient"
+    )
+    banana = finding(
+        "五桂山细玲生果店", "香蕉", "香蕉500g", "噻虫胺超标", "residue", 2, "L1", "durable"
+    )
+    article.title = "中山通报多批次食品不合格"
+    article.body = "12月18日，中山市市场监管局发布关于多批次食品不合格情况的通告。" + "".join(
+        f.plain_summary_for_elderly for f in (sausage, banana)
+    )
+    return alert.model_copy(
+        update=dict(sausage)
+        | {
+            "incident_date": date(2026, 12, 18),
+            "origin_location": refs[0]["442000"].location(),
+            "explicit_destinations": [],
+            "is_seized_or_recalled": False,
+            "exposure_or_seizure_date": None,
+            "involved_volume_kg": None,
+            "other_findings": [banana],
+        }
+    )
+
+
+def test_roundup_explains_each_food_with_its_own_finding(roundup, article, refs, now, monkeypatch):
+    monkeypatch.setattr(DeepSeek, "request", lambda *_: roundup.model_dump_json())
+    extractor = DeepSeek(None, refs[0], "test", 40, 2, 0, 0)
+    reports, _ = process([[article]], Snapshot(), extractor, lambda a: a, now)
+    cities, edges, params = refs
+    forecast = Forecast(cities, edges, params, now.date())
+    events = aggregate([], reports, set(), now.date(), forecast.significant_today)
+    assert aggregate(events, [], set(), now.date(), forecast.significant_today) == events
+    series, traces = next(
+        (series, traces)
+        for city, series, traces in forecast.compute(events)
+        if city.adcode == "442000"
+    )
+    explained = {
+        food: {
+            (traces[point.event_id].title, traces[point.event_id].hazard_severity)
+            for points in curve.point_explanations.values()
+            for point in points
+        }
+        for food, curve in series.items()
+    }
+    assert explained == {
+        "广式腊肠": {("丰盛隆肉类制品厂的广式腊肠检出氯霉素", 3)},
+        "香蕉": {("五桂山细玲生果店的香蕉500g噻虫胺超标", 2)},
+    }
+
+
+def test_roundup_finding_must_describe_its_own_food(roundup, article, refs, now):
+    raw = roundup.model_dump(mode="json")
+    for field in ("title_concise", "plain_summary_for_elderly"):
+        raw["other_findings"][0][field] = raw[field]
+    with pytest.raises(ValidationError, match="香蕉"):
+        parse_result(json.dumps(raw), article, now.date(), refs[0], {})
+
+
+def test_foods_of_unrelated_shops_must_be_divided(roundup, article, refs, now):
+    (banana,) = roundup.other_findings
+    lumped = roundup.model_copy(
+        update={
+            "foods": roundup.foods + banana.foods,
+            "subjects": roundup.subjects + banana.subjects,
+            "other_findings": [],
+        }
+    )
+    with pytest.raises(ValueError, match="香蕉"):
+        parse_result(lumped.model_dump_json(), article, now.date(), refs[0], {})
+    lumped.subjects = roundup.subjects
+    article.body = article.body.replace(banana.subjects[0], roundup.subjects[0])
+    assert extract_one(lumped, article, refs, now).food_names == ["广式腊肠", "香蕉"]
+
+
+def test_undivided_coverage_does_not_fuse_separate_findings(roundup, article, refs, now):
+    source = article.source.model_copy(update={"url": "https://example.org/undivided"})
+    incidents = parse_result(roundup.model_dump_json(), article, now.date(), refs[0], {})
+    separate = [Report(**i.model_dump(), media_sources=[article.source]) for i in incidents]
+    undivided = separate[0].model_copy(
+        update={"foods": [f for r in separate for f in r.foods], "media_sources": [source]}
+    )
+    events = aggregate([], [*separate, undivided], set(), now.date(), lambda _: False)
+    assert len(events) == 2
+
+
 def test_missing_seizure_date_does_not_discard_the_incident(alert, article, refs, now):
     raw = alert.model_dump(mode="json") | {"exposure_or_seizure_date": None}
-    event = parse_result(json.dumps(raw), article, now.date(), refs[0], {})
-    assert event and not event.is_seized_or_recalled
+    (event,) = parse_result(json.dumps(raw), article, now.date(), refs[0], {})
+    assert not event.is_seized_or_recalled
 
 
 def test_failed_or_rejected_articles_do_not_lose_the_story(article, report, now):
@@ -342,7 +449,7 @@ def test_failed_or_rejected_articles_do_not_lose_the_story(article, report, now)
     incident = Incident(**report.model_dump(include=set(Incident.model_fields)))
     group = [[first, second]]
     state = Snapshot()
-    reports, status = process(group, state, Extractor(None, incident), lambda a: a, now)
+    reports, status = process(group, state, Extractor([], [incident]), lambda a: a, now)
     assert len(reports) == 1 and status == "healthy" and len(state.seen) == 2
     state = Snapshot()
     broken = Extractor(InvalidExtraction(), InvalidExtraction())
@@ -420,7 +527,7 @@ def test_llm_usage_is_unlimited_unless_configured(monkeypatch, refs, article, no
     ) as api:
         client = DeepSeek(api, refs[0], "test", *map(allowance, names), 0, 0)
         for _ in range(41):
-            assert client.extract(article, now.date(), {}) is None
+            assert client.extract(article, now.date(), {}) == []
         assert len(calls) == 41 and client.spent > 2
         monkeypatch.setenv(names[0], "1")
         limited = DeepSeek(api, refs[0], "test", *map(allowance, names), 0, 0)

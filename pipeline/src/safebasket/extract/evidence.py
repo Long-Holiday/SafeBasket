@@ -3,9 +3,10 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from functools import lru_cache
+from itertools import combinations
 from math import isclose
 
-from safebasket.contracts.event import Article, Food, Incident
+from safebasket.contracts.event import Article, Finding, Food, Incident
 from safebasket.contracts.reference import City, Storage
 
 _NUMBER = r"(?:\d{1,2}|[一二三]?十[一二三四五六七八九]?|[一二三四五六七八九])"
@@ -150,6 +151,22 @@ def grounded_foods(foods: list[Food], known: Mapping[str, Storage], text: str) -
 
 def grounded_subjects(subjects: list[str], text: str) -> list[str]:
     return list(dict.fromkeys(s for s in subjects if len(s) > 1 and s in text))
+
+
+def unrelated_foods(finding: Finding, text: str) -> list[tuple[str, str]]:
+    sentences = re.split(r"[。！？；\n]", text)
+    owners = {
+        food.name: {
+            subject
+            for sentence in sentences
+            if food.mention in sentence
+            for subject in finding.subjects
+            if subject in sentence
+        }
+        for food in finding.foods
+    }
+    named = [(name, shops) for name, shops in owners.items() if shops]
+    return [(a, b) for (a, x), (b, y) in combinations(named, 2) if x.isdisjoint(y)]
 
 
 def city_mentioned(name: str, text: str) -> bool:

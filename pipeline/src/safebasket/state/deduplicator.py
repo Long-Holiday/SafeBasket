@@ -59,10 +59,18 @@ def same_subject(a: Report, b: Report) -> bool:
     return any(x in y or y in x for x in trade_names(a) for y in trade_names(b))
 
 
+def share_food(a: Report, b: Report) -> bool:
+    return any(x in y or y in x for x in a.food_names for y in b.food_names)
+
+
+def share_source(a: Report, b: Report) -> bool:
+    return not {s.key for s in a.media_sources}.isdisjoint(s.key for s in b.media_sources)
+
+
 def similarity(a: Report, b: Report) -> float:
     if (
         a.origin_location.adcode != b.origin_location.adcode
-        or not any(x in y or y in x for x in a.food_names for y in b.food_names)
+        or not share_food(a, b)
         or abs((a.incident_date - b.incident_date).days) > MAX_GAP_DAYS
         or (a.batch_id and b.batch_id and a.batch_id != b.batch_id)
     ):
@@ -73,7 +81,7 @@ def similarity(a: Report, b: Report) -> float:
     title = shared_rarity(a.title_concise, b.title_concise, place)
     if a.hazard_type != b.hazard_type:
         return title if title >= 0.60 else 0
-    if {s.key for s in a.media_sources} & {s.key for s in b.media_sources}:
+    if share_source(a, b):
         return 2
     if a.involved_volume_kg and a.involved_volume_kg == b.involved_volume_kg:
         return 1
@@ -97,9 +105,11 @@ def similarity(a: Report, b: Report) -> float:
 
 def compatible(group: Sequence[Report]) -> bool:
     days = [r.incident_date for r in group]
-    return (max(days) - min(days)).days <= MAX_GAP_DAYS and len(
-        {r.batch_id for r in group if r.batch_id}
-    ) <= 1
+    return (
+        (max(days) - min(days)).days <= MAX_GAP_DAYS
+        and len({r.batch_id for r in group if r.batch_id}) <= 1
+        and all(share_food(a, b) for a, b in combinations(group, 2) if share_source(a, b))
+    )
 
 
 def link(reports: Sequence[Report]) -> list[list[Report]]:

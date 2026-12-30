@@ -67,7 +67,8 @@ def process(
     today = now.astimezone(CST).date()
     for index, group in enumerate(groups):
         candidates = list(group)
-        article, result = None, None
+        article: Article | None = None
+        incidents: list[Incident] = []
         readable = invalid = False
         for position, original in enumerate(group[:MAX_READS_PER_GROUP]):
             candidates[position] = article = enrich(original)
@@ -77,7 +78,7 @@ def process(
             if article.source.key in state.seen or not reviewable(article, city_names):
                 continue
             try:
-                result = extractor.extract(article, today, known)
+                incidents = extractor.extract(article, today, known)
             except Unavailable as exc:
                 logger.warning("Extraction interrupted: %s", exc)
                 state.pending = [
@@ -87,24 +88,26 @@ def process(
                 return reports, "degraded_llm"
             except InvalidExtraction:
                 invalid = True
-            if result:
+            if incidents:
                 break
         if not readable:
             continue
         processed += 1
-        if invalid and not result:
+        if invalid and not incidents:
             status = "degraded_llm"
             state.pending = [*state.pending, *group][:MAX_PENDING]
             continue
-        if article and result:
-            known |= catalogue([result])
-            reports.append(
+        if article and incidents:
+            known |= catalogue(incidents)
+            batch = batch_number(article.evidence) if len(incidents) == 1 else None
+            reports.extend(
                 Report(
-                    **result.model_dump(),
+                    **incident.model_dump(),
                     media_sources=[a.source for a in candidates],
-                    confirmed_no_distribution=confirmed_no_distribution(article, result),
-                    batch_id=batch_number(article.evidence),
+                    confirmed_no_distribution=confirmed_no_distribution(article, incident),
+                    batch_id=batch,
                 )
+                for incident in incidents
             )
         for item in [*candidates, *group]:
             state.seen[item.source.key] = today + timedelta(days=60)

@@ -24,7 +24,7 @@ class Review(BaseModel):
 
 
 def score(labels: dict[str, Review], reports: list[Report]) -> dict[str, object]:
-    selected = {s.url: r for r in reports for s in r.media_sources if s.url in labels}
+    selected = {s.url: r for r in reversed(reports) for s in r.media_sources if s.url in labels}
     positives = {url for url, label in labels.items() if label.origin_adcode}
     hits = positives & selected.keys()
     exact = {
