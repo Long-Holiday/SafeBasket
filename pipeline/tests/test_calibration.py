@@ -598,11 +598,33 @@ def test_ml_weights_batches_and_ignores_test_counts(refs, monkeypatch):
     repeated = train * 60
     train_hazards = np.tile(hazard[::-1], len(repeated) // 2)
     fitted = _predict_ml(repeated, test, cities, train_hazards, hazard)
-    for plain, hybrid in (("gradient_boosting", "physics_gbdt"), ("lightgbm", "physics_lightgbm")):
+    for plain, hybrid in (
+        ("gradient_boosting", "physics_gbdt"),
+        ("lightgbm", "physics_lightgbm"),
+        ("catboost", "physics_catboost"),
+    ):
         assert fitted[plain][0] == fitted[plain][1]
         assert fitted[hybrid][0] < fitted[hybrid][1]
     screened = _predict_ml(repeated, test, cities, train_hazards, hazard, screening_only=True)
     np.testing.assert_array_equal(screened["physics_gbdt"], fitted["physics_gbdt"])
+
+
+def test_catboost_category_statistics_use_batch_counts_and_handle_new_cities(monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    from benchmark_risk_model import _catboost
+
+    cities = np.array([["甲"], ["乙"], ["丙"]], dtype=object)
+    predictions = _catboost(
+        np.vstack([cities, cities]),
+        np.vstack([cities, [["丁"]]]),
+        np.repeat([0.0, 1.0], 3),
+        np.array([990, 900, 600, 10, 100, 400], dtype=float),
+        categorical_count=1,
+    )
+    assert 0 < predictions[0] < predictions[1] < predictions[2] < 1
+    assert 0 < predictions[3] < 1
 
 
 def test_real_inspection_dataset_integrity_and_benchmark(refs):

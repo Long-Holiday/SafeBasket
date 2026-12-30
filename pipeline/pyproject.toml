@@ -26,6 +26,7 @@ dev = [
     "types-networkx",
     "scikit-learn>=1.10,<2",
     "lightgbm>=4.6,<5",
+    "catboost>=1.2.8,<2",
 ]
 
 [tool.ruff]
@@ -39,7 +40,7 @@ strict = true
 files = ["src", "scripts"]
 
 [[tool.mypy.overrides]]
-module = ["feedparser.*", "jieba.*", "googlenewsdecoder.*", "scipy.*", "sklearn.*", "trafilatura.*"]
+module = ["catboost.*", "feedparser.*", "jieba.*", "googlenewsdecoder.*", "scipy.*", "sklearn.*", "trafilatura.*"]
 ignore_missing_imports = true
 
 [tool.importlinter]

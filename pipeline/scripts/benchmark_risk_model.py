@@ -395,8 +395,10 @@ ML_VARIANTS = (
     "physics_gbdt",
     "lightgbm",
     "physics_lightgbm",
+    "catboost",
+    "physics_catboost",
 )
-BLEND_BASES = ("physics_gbdt", "physics_lightgbm")
+BLEND_BASES = ("physics_gbdt", "physics_lightgbm", "physics_catboost")
 
 
 def _lightgbm(train: Vector, test: Vector, labels: Vector, weights: Vector) -> Vector:
@@ -421,6 +423,36 @@ def _lightgbm(train: Vector, test: Vector, labels: Vector, weights: Vector) -> V
         num_boost_round=80,
     )
     return np.asarray(model.predict(test, num_threads=1), dtype=np.float64)
+
+
+def _catboost(
+    train: NDArray[np.object_],
+    test: NDArray[np.object_],
+    labels: Vector,
+    weights: Vector,
+    categorical_count: int,
+) -> Vector:
+    from catboost import CatBoostClassifier
+
+    if np.all(train == train[0]):
+        return np.full(len(test), np.average(labels, weights=weights), dtype=np.float64)
+    # CatBoost's ordered category statistics count rows, not aggregate batch weights.
+    batches = np.repeat(np.arange(len(train)), weights.astype(np.intp))
+    np.random.default_rng(42).shuffle(batches)
+    model = CatBoostClassifier(
+        iterations=80,
+        learning_rate=0.05,
+        depth=4,
+        boosting_type="Ordered",
+        boost_from_average=True,
+        cat_features=list(range(categorical_count)),
+        random_seed=42,
+        thread_count=1,
+        allow_writing_files=False,
+        verbose=False,
+    )
+    model.fit(train[batches], labels[batches])
+    return np.asarray(model.predict_proba(test, thread_count=1)[:, 1], dtype=np.float64)
 
 
 def _predict_ml(
@@ -451,8 +483,10 @@ def _predict_ml(
     if max(r.inspection_date for r in train) >= min(r.inspection_date for r in test):
         raise ValueError("Training must precede testing")
     encoder = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
-    x = encoder.fit_transform(features(train))
-    xt = encoder.transform(features(test))
+    categories = np.asarray(features(train), dtype=object)
+    test_categories = np.asarray(features(test), dtype=object)
+    x = encoder.fit_transform(categories)
+    xt = encoder.transform(test_categories)
     n = np.array([r.sample_count for r in train], dtype=float)
     k = np.array([r.fail_count for r in train], dtype=float)
     if k.sum() in (0, n.sum()):
@@ -464,7 +498,8 @@ def _predict_ml(
     rows = np.vstack([x, x])[mask]
     labels = np.repeat([0.0, 1.0], len(train))[mask]
     weights = weights[mask]
-    physics_rows = np.column_stack((rows, np.tile(train_hazards, 2)[mask]))
+    row_hazards = np.tile(train_hazards, 2)[mask]
+    physics_rows = np.column_stack((rows, row_hazards))
     physics_test = np.column_stack((xt, test_hazards))
     boosting = GradientBoostingClassifier(
         n_estimators=80, learning_rate=0.05, max_depth=2, min_samples_leaf=10, random_state=42
@@ -480,6 +515,8 @@ def _predict_ml(
         n_estimators=200, bootstrap=False, min_samples_leaf=5, max_features=0.5, random_state=42
     )
     forest.fit(x, k / n, sample_weight=n)
+    cat_rows = np.vstack([categories, categories])[mask]
+    cat_count = categories.shape[1]
     return {
         "logistic": logistic.predict_proba(xt)[:, 1],
         "random_forest": forest.predict(xt),
@@ -487,6 +524,14 @@ def _predict_ml(
         "physics_gbdt": hybrid_probs,
         "lightgbm": _lightgbm(rows, xt, labels, weights),
         "physics_lightgbm": _lightgbm(physics_rows, physics_test, labels, weights),
+        "catboost": _catboost(cat_rows, test_categories, labels, weights, cat_count),
+        "physics_catboost": _catboost(
+            np.column_stack((cat_rows, row_hazards)),
+            np.column_stack((test_categories, test_hazards)),
+            labels,
+            weights,
+            cat_count,
+        ),
     }
 
 
@@ -739,6 +784,15 @@ def _evaluate_real_cv(
         "folds": fold_summaries,
         "rolling_origin_real_inspections": {k: v.model_dump() for k, v in overall_metrics.items()},
         "comparison_deltas": {
+            "catboost_minus_lightgbm": _metric_delta(
+                overall_metrics["catboost"], overall_metrics["lightgbm"]
+            ),
+            "physics_catboost_minus_catboost": _metric_delta(
+                overall_metrics["physics_catboost"], overall_metrics["catboost"]
+            ),
+            "catboost_blend_minus_current_calibrated": _metric_delta(
+                overall_metrics["physics_catboost_blend"], overall_metrics["current_calibrated"]
+            ),
             "lightgbm_minus_gradient_boosting": _metric_delta(
                 overall_metrics["lightgbm"], overall_metrics["gradient_boosting"]
             ),
