@@ -1,21 +1,16 @@
-from __future__ import annotations
-
 import json
 import logging
 import re
 from collections.abc import Callable
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 from pydantic import Field
 
 from safebasket.contracts.reference import Contract
 from safebasket.contracts.tip import Advice, Evidence, HealthTip, Paper, Pmid, Topic
 
-from .deepseek_client import Refused, Unavailable
-
-if TYPE_CHECKING:
-    from openai.types.chat import ChatCompletionMessageParam
+from .deepseek_client import InvalidExtraction, Refused, Unavailable
 
 ROTATION_SECONDS = 6 * 3600
 DOMAINS = (
@@ -47,8 +42,11 @@ pmid 照抄所选论文；quote 从该摘要中逐字复制一句直接支持 fa
 {schema}"""
 logger = logging.getLogger(__name__)
 
-type Ask = Callable[[list[ChatCompletionMessageParam], str], str]
 type Search = Callable[[str], list[Paper]]
+
+
+class Answer(Protocol):
+    def __call__[T](self, system: str, prompt: str, key: str, parse: Callable[[str], T]) -> T: ...
 
 
 class Idea(Contract):
@@ -69,19 +67,16 @@ class Reply(Contract):
     tip: Draft | None
 
 
+def _dump(payload: object) -> str:
+    return json.dumps(payload, ensure_ascii=False)
+
+
 def _prompt(template: str, model: type[Contract]) -> str:
-    return template.replace("{schema}", json.dumps(model.model_json_schema(), ensure_ascii=False))
+    return template.replace("{schema}", _dump(model.model_json_schema()))
 
 
 IDEAS_PROMPT = _prompt(IDEAS_SYSTEM, Ideas)
 TIP_PROMPT = _prompt(TIP_SYSTEM, Reply)
-
-
-def _messages(system: str, payload: object) -> list[ChatCompletionMessageParam]:
-    return [
-        {"role": "system", "content": system},
-        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-    ]
 
 
 def _plain(text: str) -> str:
@@ -108,26 +103,41 @@ def grounded(draft: Draft, topic: str, papers: list[Paper]) -> HealthTip:
     )
 
 
-def discover(ask: Ask, search: Search, known: list[HealthTip], now: datetime) -> HealthTip | None:
+def discover(
+    answer: Answer, search: Search, known: list[HealthTip], now: datetime
+) -> HealthTip | None:
     topics = [tip.topic for tip in known]
     cited = {tip.evidence.pmid for tip in known}
     domain = DOMAINS[int(now.timestamp()) // ROTATION_SECONDS % len(DOMAINS)]
-    brief = _messages(IDEAS_PROMPT, {"domain": domain, "avoid_topics": topics})
-    try:
-        ideas = Ideas.model_validate_json(ask(brief, "health-tip-ideas")).ideas
+
+    def write(idea: Idea) -> HealthTip | None:
+        if idea.topic in topics:
+            return None
+        papers = [paper for paper in search(idea.query) if paper.pmid not in cited]
+        if not papers:
+            return None
+        payload = {"topic": idea.topic, "papers": [paper.model_dump() for paper in papers]}
+
+        def parse(raw: str) -> HealthTip | None:
+            draft = Reply.model_validate_json(raw).tip
+            return grounded(draft, idea.topic, papers) if draft else None
+
+        try:
+            return answer(TIP_PROMPT, _dump(payload), "health-tip", parse)
+        except (Refused, InvalidExtraction) as exc:
+            logger.warning("Health tip %r rejected: %s", idea.topic, exc)
+            return None
+
+    def choose(raw: str) -> HealthTip:
+        ideas = Ideas.model_validate_json(raw).ideas
         for idea in ideas:
-            if idea.topic in topics:
-                continue
-            papers = [paper for paper in search(idea.query) if paper.pmid not in cited]
-            if not papers:
-                continue
-            payload = {"topic": idea.topic, "papers": [paper.model_dump() for paper in papers]}
-            try:
-                reply = Reply.model_validate_json(ask(_messages(TIP_PROMPT, payload), "health-tip"))
-                if reply.tip:
-                    return grounded(reply.tip, idea.topic, papers)
-            except (Refused, ValueError) as exc:
-                logger.warning("Health tip %r rejected: %s", idea.topic, exc)
-    except (Refused, Unavailable, ValueError) as exc:
-        logger.warning("Health tip interrupted: %s", exc)
-    return None
+            if tip := write(idea):
+                return tip
+        raise ValueError(f"以下选题重复或没有综述直接支持，全部换掉: {[i.topic for i in ideas]}")
+
+    brief = _dump({"domain": domain, "avoid_topics": topics})
+    try:
+        return answer(IDEAS_PROMPT, brief, "health-tip-ideas", choose)
+    except (Refused, Unavailable, InvalidExtraction) as exc:
+        logger.warning("No health tip for %s: %s", domain, exc)
+        return None

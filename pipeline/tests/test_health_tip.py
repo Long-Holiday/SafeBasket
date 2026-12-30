@@ -6,7 +6,7 @@ import pytest
 import yaml
 
 from safebasket.contracts.tip import HealthTip
-from safebasket.extract.deepseek_client import Unavailable
+from safebasket.extract.deepseek_client import DeepSeek, Unavailable
 from safebasket.extract.health_tip import DOMAINS, ROTATION_SECONDS, discover
 from safebasket.ingest.literature import Literature
 from safebasket.reference import ROOT
@@ -52,31 +52,42 @@ def draft(**changes):
     return json.dumps({"tip": tip | changes})
 
 
-def answers(*drafts, topics=("冻肉化冻",), query="meat thawing"):
-    ideas = json.dumps({"ideas": [{"topic": topic, "query": query} for topic in topics]})
-    replies = iter([ideas, *drafts])
-    sent = []
-
-    def ask(messages, key):
-        sent.append(json.loads(messages[-1]["content"]))
-        return next(replies)
-
-    return ask, sent
+def ideas(*topics, query="meat thawing"):
+    return json.dumps({"ideas": [{"topic": topic, "query": query} for topic in topics]})
 
 
-def test_tip_cites_a_retrieved_paper_and_is_never_repeated(search, now):
-    ask, sent = answers(draft())
-    tip = discover(ask, search, [], now)
+@pytest.fixture
+def scripted(monkeypatch):
+    def script(*replies):
+        pending = iter(replies)
+        sent = []
+
+        def request(_, messages, key):
+            sent.append([message["content"] for message in messages[1:]])
+            reply = next(pending)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        monkeypatch.setattr(DeepSeek, "request", request)
+        return DeepSeek(None, {}, "test", 40, 2, 0, 0).answer, sent
+
+    return script
+
+
+def test_tip_cites_a_retrieved_paper_and_is_never_repeated(scripted, search, now):
+    answer, sent = scripted(ideas("冻肉化冻"), draft())
+    tip = discover(answer, search, [], now)
     assert tip.topic == "冻肉化冻" and tip.evidence.quote == QUOTE
     assert (tip.evidence.pmid, tip.evidence.journal, tip.evidence.year) == (
         "7",
         "Food Control",
         2019,
     )
-    assert [paper["pmid"] for paper in sent[1]["papers"]] == ["7"]
-    ask, sent = answers(topics=("冻肉化冻", "换个说法的化冻"))
-    assert discover(ask, search, [tip], now) is None
-    assert sent == [{"domain": sent[0]["domain"], "avoid_topics": ["冻肉化冻"]}]
+    assert [paper["pmid"] for paper in json.loads(sent[1][0])["papers"]] == ["7"]
+    answer, sent = scripted(*[ideas("冻肉化冻", "换个说法的化冻")] * 2)
+    assert discover(answer, search, [tip], now) is None
+    assert json.loads(sent[0][0])["avoid_topics"] == ["冻肉化冻"] and len(sent) == 2
 
 
 @pytest.mark.parametrize(
@@ -87,20 +98,23 @@ def test_tip_cites_a_retrieved_paper_and_is_never_repeated(search, now):
         {"fact": "室温化冻时，肉里的细菌会增加99%。"},
     ],
 )
-def test_fabricated_evidence_is_replaced_by_the_next_grounded_idea(search, now, fabricated):
-    ask, sent = answers(draft(**fabricated), draft(), topics=("错误选题", "冻肉化冻"))
-    assert discover(ask, search, [], now).topic == "冻肉化冻"
-    assert len(sent) == 3
+def test_fabricated_evidence_is_repaired_or_replaced(scripted, search, now, fabricated):
+    fake = draft(**fabricated)
+    answer, sent = scripted(ideas("错误选题", "冻肉化冻"), fake, draft())
+    assert discover(answer, search, [], now).topic == "错误选题"
+    assert sent[2][1] == fake and "修正以下问题" in sent[2][2]
+    answer, _ = scripted(ideas("错误选题", "冻肉化冻"), fake, fake, draft())
+    assert discover(answer, search, [], now).topic == "冻肉化冻"
 
 
-def test_no_evidence_or_no_budget_publishes_nothing(search, now):
-    ask, sent = answers(query="nothing found")
-    assert discover(ask, search, [], now) is None and len(sent) == 1
-
-    def exhausted(messages, key):
-        raise Unavailable("Budget or circuit open")
-
-    assert discover(exhausted, search, [], now) is None
+def test_unsupported_ideas_are_replaced_but_an_exhausted_budget_stops(scripted, search, now):
+    unsupported = ideas("无依据选题", query="nothing found")
+    for rejected in ("not json", unsupported):
+        answer, sent = scripted(rejected, ideas("冻肉化冻"), draft())
+        assert discover(answer, search, [], now).topic == "冻肉化冻"
+    assert "无依据选题" in sent[1][2]
+    answer, sent = scripted(Unavailable("Budget or circuit open"))
+    assert discover(answer, search, [], now) is None and len(sent) == 1
 
 
 def test_every_scheduled_run_moves_to_another_domain():

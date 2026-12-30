@@ -238,13 +238,13 @@ def problems(exc: ValueError) -> list[str]:
 
 
 def conversation(
-    prompt: str, answer: str = "", correction: str = ""
+    system: str, prompt: str, answer: str = "", correction: str = ""
 ) -> list[ChatCompletionMessageParam]:
-    system: ChatCompletionMessageParam = {"role": "system", "content": SYSTEM}
+    rules: ChatCompletionMessageParam = {"role": "system", "content": system}
     if not answer:
-        return [system, {"role": "user", "content": prompt + correction}]
+        return [rules, {"role": "user", "content": prompt + correction}]
     return [
-        system,
+        rules,
         {"role": "user", "content": prompt},
         {"role": "assistant", "content": answer},
         {"role": "user", "content": correction.lstrip()},
@@ -330,6 +330,21 @@ class DeepSeek:
             return completion_text(answer.model_dump())
         raise Unavailable("Retries exhausted")
 
+    def answer[T](self, system: str, prompt: str, key: str, parse: Callable[[str], T]) -> T:
+        messages = conversation(system, prompt)
+        for attempt in range(2):
+            raw = ""
+            try:
+                raw = self.request(messages, key)
+                return parse(raw)
+            except ValueError as exc:
+                found = problems(exc)
+                logger.warning("Invalid extraction %s attempt %s: %s", key, attempt + 1, found)
+                messages = conversation(
+                    system, prompt, raw, f"\n修正以下问题后返回完整 JSON: {found}"
+                )
+        raise InvalidExtraction("Repeated invalid JSON")
+
     def extract(
         self, article: Article, today: date, known: Mapping[str, Storage]
     ) -> list[Incident]:
@@ -344,16 +359,9 @@ class DeepSeek:
             },
             ensure_ascii=False,
         )
-        messages = conversation(prompt)
-        for attempt in range(2):
-            answer = ""
-            try:
-                answer = self.request(messages, article.source.key)
-                return parse_result(answer, article, today, self.cities, known)
-            except ValueError as exc:
-                found = problems(exc)
-                logger.warning(
-                    "Invalid extraction %s attempt %s: %s", article.source.key, attempt + 1, found
-                )
-                messages = conversation(prompt, answer, f"\n修正以下问题后返回完整 JSON: {found}")
-        raise InvalidExtraction("Repeated invalid JSON")
+        return self.answer(
+            SYSTEM,
+            prompt,
+            article.source.key,
+            lambda raw: parse_result(raw, article, today, self.cities, known),
+        )

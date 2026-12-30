@@ -235,7 +235,7 @@ def gather(
             status = "degraded_ingest"
         if isinstance(extractor, DeepSeek):
             if literature and (
-                tip := discover(extractor.request, literature.search, state.tips, now)
+                tip := discover(extractor.answer, literature.search, state.tips, now)
             ):
                 state.add_tip(tip)
             state.meta.tokens = extractor.tokens
