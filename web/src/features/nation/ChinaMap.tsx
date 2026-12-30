@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { cityOf } from "@/shared/geo/cities";
+import { cityOf, isCovered } from "@/shared/geo/cities";
 import { regionAt } from "@/shared/geo/regions";
 import { loadTencentMap } from "@/shared/geo/tencent";
 import styles from "./ChinaMap.module.css";
@@ -19,7 +19,7 @@ export function ChinaMap({ curves, day, home, active, view, event, onHover, onPi
   const [map, setMap] = useState<TMap.Map | null>(null);
   const [failed, setFailed] = useState(false);
   const focus = event?.origin_adcode ?? home;
-  const center = view.close && focus ? cityOf(focus) : null;
+  const center = view.close && isCovered(focus) ? cityOf(focus) : null;
   const click = useEffectEvent((e: TMap.MapEvent) => {
     const adcode = cityAt(e);
     if (adcode) onPick(adcode);

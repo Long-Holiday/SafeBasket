@@ -5,6 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from safebasket.cli import parser, run
+from safebasket.contracts.event import Food
 from safebasket.contracts.output import (
     CityRiskPayload,
     EventsPayload,
@@ -12,6 +13,7 @@ from safebasket.contracts.output import (
     SummaryPayload,
     TimelinePayload,
 )
+from safebasket.contracts.reference import NATION
 from safebasket.state.deduplicator import activate
 from safebasket.state.repository import FileStore, Snapshot
 
@@ -142,3 +144,55 @@ def test_published_fields_never_claim_food_is_safe(payload):
     }
     assert fields
     assert not {name for name in fields if re.search(r"safe|harmless|risk_?free", name)}
+
+
+def test_nationwide_export_return_reaches_all_cities_and_respects_containment(
+    tmp_path, now, report, refs
+):
+    out = tmp_path / "out"
+    state = tmp_path / "state"
+    state.mkdir()
+    export_report = report.model_copy(
+        update={
+            "title_concise": "中国出口德国瓷器餐具铅超标被退回",
+            "foods": [Food(name="瓷器餐具", mention="瓷器餐具", storage="ambient")],
+            "origin_location": NATION,
+            "supply_chain_level": "L4",
+            "explicit_destinations": [refs[0]["140100"].location()],
+            "is_seized_or_recalled": False,
+            "exposure_or_seizure_date": None,
+            "involved_volume_kg": None,
+            "plain_summary_for_elderly": "中国出口德国的瓷器餐具铅超标被退回。",
+        }
+    )
+    FileStore(state).save(Snapshot(events=[activate(export_report)]))
+    args = parser().parse_args(
+        ["run", "--skip-llm", "--state-dir", str(state), "--out-dir", str(out)]
+    )
+    run(args, now)
+    (digest,) = EventsPayload.model_validate_json((out / "events.json").read_bytes()).events
+    assert (digest.origin_adcode, digest.origin_city) == ("100000", "全国")
+    assert len(digest.reach) == 340
+    by_code = {item.adcode: item for item in digest.reach}
+    assert by_code["140100"].relation == "explicit_destination"
+    assert by_code["110000"].relation == "inferred"
+    assert by_code["140100"].peak_score >= by_code["110000"].peak_score
+    city = CityRiskPayload.model_validate_json((out / "cities/110000.json").read_bytes())
+    assert "瓷器餐具" in city.series
+    (point,) = city.series["瓷器餐具"].point_explanations[14]
+    assert "全国影响，非确认本地流向" in point.reason
+
+    contained = export_report.model_copy(
+        update={
+            "explicit_destinations": [],
+            "is_seized_or_recalled": True,
+            "exposure_or_seizure_date": now.date(),
+            "confirmed_no_distribution": True,
+        }
+    )
+    FileStore(state).save(Snapshot(events=[activate(contained)]))
+    run(args, now)
+    (contained_digest,) = EventsPayload.model_validate_json(
+        (out / "events.json").read_bytes()
+    ).events
+    assert contained_digest.is_contained and contained_digest.reach == []

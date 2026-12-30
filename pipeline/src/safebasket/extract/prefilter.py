@@ -9,7 +9,7 @@ from rapidfuzz.fuzz import token_set_ratio
 from safebasket.contracts.event import Article, batch_number
 from safebasket.contracts.reference import Contract
 
-from .evidence import timeline
+from .evidence import is_export_return, timeline
 
 MIN_AGE_HOURS = 72
 
@@ -38,7 +38,7 @@ def usable(article: Article) -> bool:
 def reviewable(article: Article, city_names: tuple[str, ...]) -> bool:
     evidence = article.evidence
     return bool(timeline(evidence, article.source.published_at).events) and (
-        not city_names or any(name in evidence for name in city_names)
+        not city_names or is_export_return(evidence) or any(name in evidence for name in city_names)
     )
 
 
@@ -65,8 +65,11 @@ def cluster(
         unique.add(article.source.key)
         if re.search(rules.noise, article.title):
             continue
-        if re.search(rules.foreign, article.title) and not re.search(
-            rules.domestic, article.title + article.snippet
+        text = article.title + article.snippet
+        if (
+            re.search(rules.foreign, article.title)
+            and not re.search(rules.domestic, text)
+            and not any(name in text for name in city_names)
         ):
             continue
         title = " ".join(w for w in jieba.cut(article.title, HMM=False) if re.search(r"\w", w))

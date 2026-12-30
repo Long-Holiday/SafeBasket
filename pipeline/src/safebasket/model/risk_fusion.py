@@ -24,7 +24,7 @@ from safebasket.contracts.output import (
     Series,
     Trace,
 )
-from safebasket.contracts.reference import City, Edge, Parameters, Storage
+from safebasket.contracts.reference import NATION, City, Edge, Parameters, Storage
 
 from .distribution import ReleaseFlow, release_flows
 from .graph_diffusion import Network
@@ -85,7 +85,9 @@ def explain(impact: Impact, day: int, share: int) -> Contribution:
     e, route = impact.released, impact.exposure
     relation = {
         "explicit_destination": "报道点名流向",
-        "inferred": "模型推测，非确认流向",
+        "inferred": (
+            "全国影响，非确认本地流向" if e.origin_location == NATION else "模型推测，非确认流向"
+        ),
         "local": "本地事件",
     }[route.relation]
     reason = f"{e.origin_location.city} {e.supply_chain_level}，{relation}"

@@ -16,7 +16,7 @@ from pydantic import (
     model_validator,
 )
 
-from .reference import Adcode, Contract, Level, Location, Storage, Text, Unit
+from .reference import NATION, Adcode, Contract, Level, Location, Storage, Text, Unit
 
 CST = timezone(timedelta(hours=8))
 MAX_TEXT_CHARS = 8000
@@ -152,6 +152,8 @@ class Incident(Finding):
             raise ValueError("Missing seizure date")
         if self.exposure_or_seizure_date and self.exposure_or_seizure_date < self.incident_date:
             raise ValueError("Exposure before incident")
+        if self.origin_location == NATION and self.supply_chain_level != "L4":
+            raise ValueError("Nationwide incidents must use supply_chain_level L4")
         return self
 
     @property
@@ -164,10 +166,15 @@ class Alert(Incident):
     event_type: Literal["active_incident"]
     reject_reason: None = None
     frozen_distribution_newly_confirmed: StrictBool = False
+    is_export_return: StrictBool = False
     other_findings: list[Finding] = []
 
     @model_validator(mode="after")
     def findings_describe_their_own_foods(self) -> Self:
+        if self.is_export_return and (
+            self.origin_location != NATION or self.supply_chain_level != "L4"
+        ):
+            raise ValueError("Export-return alerts must target nationwide (100000) at L4")
         findings: list[Finding] = [self, *self.other_findings]
         names = [name for finding in findings for name in finding.undescribed_foods]
         if self.other_findings and names:

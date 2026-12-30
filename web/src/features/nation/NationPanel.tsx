@@ -8,7 +8,7 @@ import {
   TODAY,
 } from "@/shared/contract/risk";
 import { bandOf, originControl, reachNote } from "@/shared/contract/wording";
-import { cityOf, nickname } from "@/shared/geo/cities";
+import { cityOf, isCovered, nickname } from "@/shared/geo/cities";
 import { mapConfigured } from "@/shared/geo/tencent";
 import { monthDay } from "@/shared/lib/date";
 import { BandBadge } from "@/shared/ui/BandBadge";
@@ -62,7 +62,11 @@ function Nation({ home, onCity, timeline, events }: Props & { timeline: Timeline
   const shownCode = hovered ?? picked ?? home;
   const shown = shownCode ? cityOf(shownCode) : null;
   const shownScore = shown ? scoreOn(curves, shown.adcode, day) : 0;
-  const regionName = event ? nickname(event.origin_city) : home && cityOf(home).name;
+  const regionName = event
+    ? isCovered(event.origin_adcode)
+      ? nickname(event.origin_city)
+      : null
+    : home && cityOf(home).name;
 
   return (
     <>

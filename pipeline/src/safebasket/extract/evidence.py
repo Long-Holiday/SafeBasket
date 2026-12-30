@@ -7,7 +7,7 @@ from itertools import combinations
 from math import isclose
 
 from safebasket.contracts.event import Article, Finding, Food, Incident
-from safebasket.contracts.reference import City, Storage
+from safebasket.contracts.reference import NATION, City, Storage
 
 _NUMBER = r"(?:\d{1,2}|[一二三]?十[一二三四五六七八九]?|[一二三四五六七八九])"
 _YEAR_DIGITS = str.maketrans("〇零一二三四五六七八九", "00123456789")
@@ -46,6 +46,22 @@ _UNCERTAIN = re.compile(
 )
 _ROUTINE = re.compile(r"主要|常年|通常|一般|平时|往年|以往|历年|长期|日常")
 _BATCH = re.compile(r"涉案|涉事|问题|不合格|该批|这批|此批|本批|同批|违规")
+_EXPORT_ORIGIN = re.compile(
+    r"(?:中国|我国|国产|内地|大陆|华产)[^。！？；\n]{0,20}(?:出口|输(?:欧|美|日|韩|德|英|法|澳))"
+    r"|出口[^。！？；\n]{0,16}(?:转内销|退运|退回)"
+    r"|外贸尾单|出口转内销|输(?:欧|美|日|韩|德|英|法|澳)"
+    r"|(?:退运|退回)[^。！？；\n]{0,12}(?:中国|我国|国内|转内销)"
+    r"|(?:欧盟|RASFF|FDA|德国|美国|日本|韩国|英国|法国|澳大利亚|加拿大)[^。！？；\n]{0,24}(?:中国|我国|国产)[^。！？；\n]{0,24}(?:退回|退运|扣留|召回|超标|不合格|通报)"
+    r"|(?:中国|我国|国产)[^。！？；\n]{0,24}(?:被|遭)(?:欧盟|德国|美国|日本|韩国|英国|法国|澳大利亚|加拿大|海外|境外)[^。！？；\n]{0,12}(?:退回|退运|扣留|召回|通报|拦截|拒绝入境)",
+    re.I,
+)
+_EXPORT_HAZARD = re.compile(
+    r"退回|退运|扣留|扣押|拦截|拒绝入境|禁止入境|召回|通报|预警|超标|不合格|检出|下架|查封|查获|查处|转内销"
+)
+_FOREIGN_EXPORT = re.compile(
+    r"(?:美国|日本|韩国|印度|德国|法国|英国|加拿大|澳大利亚|澳洲|泰国|越南|巴西|俄罗斯|西班牙|意大利)出口"
+)
+_CHINA_SUBJECT = re.compile(r"中国|我国|国产|内地|大陆|华产|转内销|外贸尾单")
 _MASS = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(万)?[多余约]?\s*(公斤|千克|斤|吨|kg)", re.I)
 _KG = {"公斤": 1, "千克": 1, "斤": 0.5, "吨": 1000, "kg": 1}
 
@@ -107,7 +123,7 @@ def timeline(text: str, published: date) -> Timeline:
         period = text[match.end() : end]
         context = re.split(r"[。！？；\n]", period, maxsplit=1)[0]
         if _PUBLICATION.match(context) and not (
-            _EXPOSURE.search(context) or has_control_action(context)
+            _EXPOSURE.search(context) or has_control_action(context) or is_export_return(context)
         ):
             result.publications.add(anchor)
             continue
@@ -128,7 +144,10 @@ def enforcement_date(article: Article, incident: Incident, dates: Timeline) -> d
     for sentence in re.split(r"[。！？；\n]", article.evidence):
         if re.search(r"计划|拟于|将于|预计", sentence):
             continue
-        if not city_mentioned(incident.origin_location.city.removesuffix("市"), sentence):
+        if incident.origin_location == NATION:
+            if not is_export_return(sentence):
+                continue
+        elif not city_mentioned(incident.origin_location.city.removesuffix("市"), sentence):
             continue
         if not any(food.mention in sentence for food in incident.foods):
             continue
@@ -215,8 +234,8 @@ def confirmed_destination(place: re.Pattern[str], text: str) -> bool:
     return False
 
 
-def reported_destinations(origin: City, cities: Iterable[City], text: str) -> list[City]:
-    others = [city for city in cities if city.adcode != origin.adcode]
+def reported_destinations(origin: City | None, cities: Iterable[City], text: str) -> list[City]:
+    others = [city for city in cities if origin is None or city.adcode != origin.adcode]
     patterns = {
         city.adcode: place_pattern(
             city.city, city.province, tuple(n for n in city.counties if len(n) > 2)
@@ -224,7 +243,9 @@ def reported_destinations(origin: City, cities: Iterable[City], text: str) -> li
         for city in others
     }
     present = [city for city in others if patterns[city.adcode].search(text)]
-    provinces = {city.province[:2] for city in others} - {origin.province[:2]}
+    provinces = {city.province[:2] for city in others} - (
+        {origin.province[:2]} if origin is not None else set()
+    )
 
     def about_another_source(sentence: str) -> bool:
         verbs = [m.start() for p in (_SHIPMENT, _SUPPLY) if (m := p.search(sentence))]
@@ -252,6 +273,17 @@ def supported_volume(kg: float, text: str) -> bool:
             amount = float(value) * (10000 if ten_thousand else 1) * _KG[unit.lower()]
             if isclose(kg, amount):
                 return True
+    return False
+
+
+def is_export_return(text: str) -> bool:
+    for sentence in re.split(r"[。！？；\n]", text):
+        if (
+            _EXPORT_ORIGIN.search(sentence)
+            and _EXPORT_HAZARD.search(sentence)
+            and not (_FOREIGN_EXPORT.search(sentence) and not _CHINA_SUBJECT.search(sentence))
+        ):
+            return True
     return False
 
 

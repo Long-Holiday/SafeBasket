@@ -1,3 +1,4 @@
+import { NATION } from "@/shared/geo/places";
 import { monthDay } from "@/shared/lib/date";
 import type { Band, EventBrief, Exposure, NationalEvent } from "./risk";
 
@@ -43,6 +44,9 @@ export function arrival(exposure: Exposure, food: string): string {
   if (relation === "local") {
     return `${processing_stage ? `涉事原料在本地加工成${food}` : "事件就发生在本地"}${shipped}。`;
   }
+  if (relation === "inferred" && !processing_stage && path_cities[0] === NATION.name) {
+    return "该事件影响范围为全国，尚未确认本地具体流通批次。";
+  }
   const source = processing_stage ? `涉事原料在${path_cities[0]}加工成${food}${shipped}。` : "";
   const basis =
     relation === "explicit_destination"
@@ -56,5 +60,6 @@ export function reachNote(
   { adcode, relation }: NationalEvent["reach"][number],
 ): string {
   if (relation === "local") return adcode === origin_adcode ? "事发地" : "加工地";
+  if (origin_adcode === NATION.adcode && relation === "inferred") return "全国范围";
   return relation === "explicit_destination" ? "报道点名" : "模型推算";
 }

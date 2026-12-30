@@ -10,7 +10,7 @@ from numpy.typing import NDArray
 from safebasket.contracts.calibration import CalibrationArtifact
 from safebasket.contracts.event import ActiveEvent, volume_scale
 from safebasket.contracts.output import Propagation
-from safebasket.contracts.reference import City, Diffusion, Edge, Level, Parameters, Storage
+from safebasket.contracts.reference import NATION, City, Diffusion, Edge, Level, Parameters, Storage
 
 type Matrix = NDArray[np.float64]
 
@@ -336,6 +336,24 @@ class Network:
         origin = event.origin_location.adcode
         level = event.supply_chain_level
         rule = self.params.supply_levels[level]
+        if origin == NATION.adcode:
+            explicit = {d.adcode for d in event.explicit_destinations} & self.cities.keys()
+            spill = event_spill_scale(event, self.params)
+            inferred_weight = min(0.85, max(rule.cutoff, rule.diffusion_gain * 0.70 * spill))
+            explicit_weight = max(rule.explicit_floor, min(0.95, rule.explicit_gain * spill))
+            return {
+                code: SpreadPath(
+                    propagation=Propagation(
+                        target_adcode=code,
+                        relation="explicit_destination" if code in explicit else "inferred",
+                        path_cities=[NATION.city, self.cities[code].short],
+                        estimated_transit_days=rule.dist_lag_days,
+                        transfer_weight=explicit_weight if code in explicit else inferred_weight,
+                    ),
+                    transit_variance=0.0,
+                )
+                for code in self.codes
+            }
         result = {
             origin: SpreadPath(
                 propagation=Propagation(

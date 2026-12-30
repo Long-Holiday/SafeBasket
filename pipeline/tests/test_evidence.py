@@ -4,6 +4,7 @@ import pytest
 
 from safebasket.extract.evidence import (
     confirmed_destination,
+    is_export_return,
     place_pattern,
     reported_destinations,
     timeline,
@@ -82,3 +83,38 @@ def test_county_city_is_recognised_without_its_suffix(refs):
     city = refs[0]["421300"]
     place = place_pattern(city.city, city.province, city.counties)
     assert place.search("湖北广水一超市的卤牛腱检出猪肉") and not place.search("广水东流")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "中国出口到德国的瓷器餐具铅含量超标被退回。",
+        "欧盟RASFF通报我国出口花生黄曲霉毒素超标。",
+        "一批出口转内销的冻菠菜在检查中发现农残超标。",
+        "外贸尾单密胺餐具检出甲醛迁移量不合格。",
+        "我国输美水产被FDA扣留。",
+        "中国陶瓷餐具被德国退运，相关企业已下架。",
+    ],
+)
+def test_export_return_evidence_matches_chinese_export_alerts(text):
+    assert is_export_return(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "上海海关通报：一批进口巴西牛肉检出瘦肉精被退运。",
+        "美国出口到日本的牛肉被退回。",
+        "中国陶瓷餐具出口德国同比增长20%。",
+        "德国超市召回本国生产的香肠。",
+    ],
+)
+def test_export_return_evidence_rejects_unrelated_trade_news(text):
+    assert not is_export_return(text)
+
+
+def test_export_return_publication_notice_records_event_without_control():
+    text = "12月28日欧盟RASFF发布通报，中国出口到德国的瓷器餐具铅超标被退回。"
+    found = timeline(text, date(2026, 12, 29))
+    assert found.events == {date(2026, 12, 28)}
+    assert not found.controls

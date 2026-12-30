@@ -9,7 +9,8 @@ from openai import OpenAI
 from pydantic import ValidationError
 
 from safebasket.cli import ROOT, allowance, process
-from safebasket.contracts.event import Finding, Food, Incident, Report, Source
+from safebasket.contracts.event import Alert, Finding, Food, Incident, Report, Source
+from safebasket.contracts.reference import NATION
 from safebasket.extract.deepseek_client import (
     DeepSeek,
     InvalidExtraction,
@@ -17,7 +18,7 @@ from safebasket.extract.deepseek_client import (
     parse_result,
 )
 from safebasket.extract.evidence import timeline
-from safebasket.extract.prefilter import Rules, cluster
+from safebasket.extract.prefilter import Rules, cluster, reviewable
 from safebasket.ingest.feed import parse_rss
 from safebasket.ingest.news import download
 from safebasket.model.risk_fusion import Forecast
@@ -579,3 +580,115 @@ def test_merge_idempotence_and_suppression(report, now):
     assert merge([merged]) == [merged] and not merge([merged], {merged.event_id})
     update.incident_date -= timedelta(days=8)
     assert len(merge([first])) == 2
+
+
+def test_export_return_prefilter_and_reviewable(article, now):
+    rules = Rules.model_validate(yaml.safe_load((ROOT / "data_ref/rss_queries.yaml").read_bytes()))
+    city_names = ("哈尔滨", "景德镇")
+    china_export = article.model_copy(
+        update={
+            "title": "中国出口到德国的瓷器餐具铅含量超标被退回",
+            "snippet": "12月28日，欧盟通报中国出口德国瓷器餐具铅迁移量超标并退运。",
+            "body": "",
+            "source": Source(media="媒体", url="https://example.org/exp1", published_at=now.date()),
+        }
+    )
+    city_in_snippet = article.model_copy(
+        update={
+            "title": "德国通报一批瓷器餐具铅超标被退回",
+            "snippet": "12月28日，景德镇一家企业生产的瓷器餐具被通报退回。",
+            "body": "",
+            "source": Source(media="媒体", url="https://example.org/exp2", published_at=now.date()),
+        }
+    )
+    foreign_only = article.model_copy(
+        update={
+            "title": "美国出口到欧盟的牛肉被退回",
+            "snippet": "12月28日，欧盟通报美国牛肉违规并退回。",
+            "body": "",
+            "source": Source(media="媒体", url="https://example.org/exp3", published_at=now.date()),
+        }
+    )
+    assert cluster([china_export], set(), rules, now, city_names) == [[china_export]]
+    assert cluster([city_in_snippet], set(), rules, now, city_names) == [[city_in_snippet]]
+    assert not cluster([foreign_only], set(), rules, now, city_names)
+    assert reviewable(china_export, city_names)
+
+
+def test_export_return_extraction_grounding_and_constraints(alert, article, refs, now):
+    tableware = article.model_copy(
+        update={
+            "title": "中国出口到德国的瓷器餐具铅含量超标被退回",
+            "body": "12月26日，欧盟RASFF通报中国出口到德国的瓷器餐具铅迁移量超标，涉事批次被退回。部分产品已发往太原。",
+        }
+    )
+    raw = alert.model_copy(
+        update={
+            "title_concise": "中国出口德国瓷器餐具铅超标被退回",
+            "foods": [Food(name="瓷器餐具", mention="瓷器餐具", storage="ambient")],
+            "hazard_type": "residue",
+            "hazard_severity": 4,
+            "supply_chain_level": "L2",
+            "origin_location": refs[0]["360200"].location(),
+            "explicit_destinations": [],
+            "incident_date": date(2026, 12, 26),
+            "exposure_or_seizure_date": None,
+            "is_seized_or_recalled": False,
+            "is_export_return": False,
+            "involved_volume_kg": None,
+            "plain_summary_for_elderly": "中国出口德国的瓷器餐具铅超标被退回，出口转内销需留意。",
+        }
+    )
+    event = extract_one(raw, tableware, refs, now)
+    assert event is not None
+    assert event.origin_location == NATION
+    assert event.supply_chain_level == "L4"
+    assert not event.is_seized_or_recalled
+    assert event.food_names == ["瓷器餐具"]
+    assert [d.adcode for d in event.explicit_destinations] == ["140100"]
+
+    food_alert = tableware.model_copy(
+        update={
+            "title": "欧盟通报我国出口冻菠菜农残超标",
+            "body": "12月26日，欧盟RASFF通报我国出口冻菠菜毒死蜱超标并退运。",
+        }
+    )
+    food_raw = raw.model_copy(
+        update={
+            "title_concise": "我国出口冻菠菜农残超标",
+            "foods": [Food(name="冻菠菜", mention="冻菠菜", storage="frozen")],
+            "origin_location": NATION,
+            "supply_chain_level": "L4",
+            "is_export_return": True,
+            "plain_summary_for_elderly": "我国出口冻菠菜农残超标被退运。",
+        }
+    )
+    food_event = extract_one(food_raw, food_alert, refs, now)
+    assert food_event is not None and food_event.origin_location == NATION
+
+    hallucinated_raw = food_raw.model_copy(
+        update={
+            "foods": [Food(name="冻猪肉", mention="冻猪肉", storage="frozen")],
+            "title_concise": "哈尔滨冷库查获过期冻猪肉",
+            "plain_summary_for_elderly": "哈尔滨冷库查获过期冻猪肉。",
+        }
+    )
+    assert extract_one(hallucinated_raw, article, refs, now) is None
+
+    with pytest.raises(ValidationError, match="L4"):
+        Incident.model_validate(
+            {
+                **raw.model_dump(include=set(Incident.model_fields)),
+                "origin_location": NATION.model_dump(),
+                "supply_chain_level": "L1",
+            }
+        )
+    with pytest.raises(ValidationError, match="Export-return"):
+        Alert.model_validate(
+            {
+                **raw.model_dump(),
+                "is_export_return": True,
+                "origin_location": refs[0]["230100"].location().model_dump(),
+                "supply_chain_level": "L4",
+            }
+        )

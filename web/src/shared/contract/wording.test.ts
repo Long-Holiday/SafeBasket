@@ -33,3 +33,12 @@ it("加工地不说成事发地，并写明出货时间", () => {
   expect(reachNote(event, reach)).toBe("加工地");
   expect(reachNote(event, { ...reach, adcode: "230100" })).toBe("事发地");
 });
+
+it("全国出口退运事件标明全国范围，不误标为模型推算", () => {
+  const nationwide = exposure({ relation: "inferred", path_cities: ["全国", "北京"] });
+  expect(arrival(nationwide, "瓷器餐具")).toBe("该事件影响范围为全国，尚未确认本地具体流通批次。");
+  const event = { origin_adcode: "100000" } as NationalEvent;
+  const reach = { adcode: "110000", relation: "inferred", peak_score: 40, estimated_transit_days: 2 } as const;
+  expect(reachNote(event, reach)).toBe("全国范围");
+  expect(reachNote(event, { ...reach, relation: "explicit_destination" })).toBe("报道点名");
+});

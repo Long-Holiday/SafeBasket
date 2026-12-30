@@ -21,6 +21,9 @@ class Location(Contract):
     adcode: Adcode
 
 
+NATION = Location(province="全国", city="全国", adcode="100000")
+
+
 class City(Location):
     lon: float = Field(ge=-180, le=180)
     lat: float = Field(ge=-90, le=90)

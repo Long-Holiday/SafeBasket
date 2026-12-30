@@ -26,7 +26,7 @@ from .contracts.event import (
     catalogue,
 )
 from .contracts.output import MetaPayload, Status
-from .contracts.reference import Adcode, City, Edge, Parameters, Text
+from .contracts.reference import NATION, Adcode, City, Edge, Parameters, Text
 from .extract.deepseek_client import DeepSeek, InvalidExtraction, Unavailable
 from .extract.evidence import confirmed_no_distribution
 from .extract.prefilter import Rules, cluster, reviewable, usable
@@ -305,7 +305,10 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
         )
     rules = Rules.model_validate(yaml.safe_load((ref / "rss_queries.yaml").read_bytes()))
     for event in [*state.events, *overrides.add_events]:
-        locations = [event.origin_location, *event.explicit_destinations]
+        locations = [
+            *([] if event.origin_location == NATION else [event.origin_location]),
+            *event.explicit_destinations,
+        ]
         plan = event.distribution_plan
         if plan:
             if not any(
