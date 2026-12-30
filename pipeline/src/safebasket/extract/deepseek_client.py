@@ -213,6 +213,10 @@ class Unavailable(Exception):
     pass
 
 
+class Refused(Exception):
+    pass
+
+
 class DeepSeek:
     def __init__(
         self,
@@ -239,7 +243,7 @@ class DeepSeek:
         self.failures = 0
 
     def request(self, message: str, key: str) -> str:
-        from openai import APIConnectionError, APIStatusError, OpenAIError
+        from openai import APIConnectionError, APIStatusError, BadRequestError, OpenAIError
 
         reserve = (
             len((SYSTEM + message).encode()) + 128
@@ -266,6 +270,11 @@ class DeepSeek:
                 if self.record:
                     self.record(key, response.http_request.content, response.content)
                 answer = response.parse()
+            except BadRequestError as exc:
+                self.spent -= reserve
+                if self.record:
+                    self.record(key, exc.request.content, json.dumps({"error": exc.body}).encode())
+                raise Refused(exc.message) from exc
             except (APIConnectionError, APIStatusError) as exc:
                 if (
                     isinstance(exc, APIStatusError)

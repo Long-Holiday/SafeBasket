@@ -14,6 +14,7 @@ from safebasket.contracts.reference import NATION
 from safebasket.extract.deepseek_client import (
     DeepSeek,
     InvalidExtraction,
+    Refused,
     Unavailable,
     parse_result,
 )
@@ -22,7 +23,7 @@ from safebasket.extract.prefilter import Rules, cluster, reviewable
 from safebasket.ingest.feed import parse_rss
 from safebasket.ingest.news import download
 from safebasket.model.risk_fusion import Forecast
-from safebasket.recording import Recorder
+from safebasket.recording import Recorder, Replay
 from safebasket.state.deduplicator import activate, aggregate
 from safebasket.state.repository import Snapshot
 
@@ -457,6 +458,60 @@ def test_failed_or_rejected_articles_do_not_lose_the_story(article, report, now)
     reports, status = process(group, state, broken, lambda a: a, now)
     assert not reports and status == "degraded_llm"
     assert state.pending == [first, second] and not state.seen
+
+
+def test_refused_article_never_blocks_the_queue_unless_nothing_is_answered(
+    monkeypatch, refs, alert, article, now, tmp_path
+):
+    refused, reprint, other = (
+        article.model_copy(
+            update={
+                "title": title,
+                "source": article.source.model_copy(update={"url": f"https://example.org/{title}"}),
+            }
+        )
+        for title in ("敏感", "转载", "其他")
+    )
+
+    def handler(request):
+        sent = json.loads(json.loads(request.content)["messages"][1]["content"])
+        if sent["title"] == "敏感":
+            return httpx.Response(400, json={"error": {"message": "Content Exists Risk"}})
+        answer = {"role": "assistant", "content": alert.model_dump_json()}
+        return httpx.Response(
+            200,
+            json={
+                "id": "x",
+                "created": 1,
+                "object": "chat.completion",
+                "model": "test",
+                "choices": [{"index": 0, "message": answer, "finish_reason": "stop"}],
+            },
+        )
+
+    monkeypatch.setattr("safebasket.extract.deepseek_client.time.sleep", lambda _: None)
+    recorder = Recorder(tmp_path / "run")
+    recorder.start(now, Snapshot(), 0, 0, 24)
+    transport = httpx.MockTransport(handler)
+    with OpenAI(
+        api_key="offline", max_retries=0, http_client=httpx.Client(transport=transport)
+    ) as api:
+
+        def run(groups):
+            state = Snapshot()
+            client = DeepSeek(api, refs[0], "test", 9, 1, 0, 0, recorder.completion)
+            reports, status = process(groups, state, client, lambda a: a, now)
+            return len(reports), status, state
+
+        for groups in ([[refused], [other]], [[refused, reprint]]):
+            count, status, state = run(groups)
+            assert (count, status, state.pending) == (1, "healthy", [])
+            assert refused.source.key in state.seen
+        with pytest.raises(Refused, match="Content Exists Risk"):
+            Replay(recorder.path, refs[0]).extract(refused, now.date(), {})
+        count, status, state = run([[refused]])
+        assert (count, status) == (0, "degraded_llm")
+        assert state.pending == [refused] and not state.seen
 
 
 def test_known_foods_are_offered_to_the_llm_and_reused(monkeypatch, refs, alert, article, now):

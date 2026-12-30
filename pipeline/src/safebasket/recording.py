@@ -11,7 +11,7 @@ from pydantic import AwareDatetime
 
 from .contracts.event import Article, Incident
 from .contracts.reference import City, Contract, Storage
-from .extract.deepseek_client import InvalidExtraction, Unavailable, parse_result
+from .extract.deepseek_client import InvalidExtraction, Refused, Unavailable, parse_result
 from .ingest.feed import parse_rss
 from .state.repository import Snapshot
 
@@ -117,6 +117,8 @@ class Replay:
                 raise ValueError(f"Recording input mismatch for {article.source.key}")
             answer = attempt["response"]
             self.calls += 1
+            if "error" in answer:
+                raise Refused(str(answer["error"]))
             self.tokens += (answer.get("usage") or {}).get("total_tokens", 0)
             choices = answer["choices"]
             content = choices[0]["message"]["content"] if choices else ""

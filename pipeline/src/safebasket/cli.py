@@ -27,7 +27,7 @@ from .contracts.event import (
 )
 from .contracts.output import MetaPayload, Status
 from .contracts.reference import NATION, Adcode, City, Edge, Parameters, Text
-from .extract.deepseek_client import DeepSeek, InvalidExtraction, Unavailable
+from .extract.deepseek_client import DeepSeek, InvalidExtraction, Refused, Unavailable
 from .extract.evidence import confirmed_no_distribution
 from .extract.prefilter import Rules, cluster, reviewable, usable
 from .ingest.bing import Bing
@@ -65,11 +65,23 @@ def process(
     state.pending = []
     known = catalogue(state.events)
     today = now.astimezone(CST).date()
+    withheld: list[Article] = []
+    withheld_reads: list[Article] = []
+    answered = False
+
+    def finish(outcome: Status) -> tuple[list[Report], Status]:
+        if withheld and not answered:
+            state.pending = [*state.pending, *withheld][:MAX_PENDING]
+            return reports, "degraded_llm"
+        for item in [*withheld, *withheld_reads]:
+            state.seen[item.source.key] = today + timedelta(days=60)
+        return reports, outcome
+
     for index, group in enumerate(groups):
         candidates = list(group)
         article: Article | None = None
         incidents: list[Incident] = []
-        readable = invalid = False
+        readable = invalid = refused = reviewed = False
         for position, original in enumerate(group[:MAX_READS_PER_GROUP]):
             candidates[position] = article = enrich(original)
             if not usable(article):
@@ -79,15 +91,19 @@ def process(
                 continue
             try:
                 incidents = extractor.extract(article, today, known)
+                answered = reviewed = True
+            except Refused as exc:
+                logger.warning("Extraction refused, skipping %r: %s", article.title, exc)
+                refused = True
             except Unavailable as exc:
                 logger.warning("Extraction interrupted: %s", exc)
                 state.pending = [
                     *state.pending,
                     *(a for g in groups[index:] for a in g),
                 ][:MAX_PENDING]
-                return reports, "degraded_llm"
+                return finish("degraded_llm")
             except InvalidExtraction:
-                invalid = True
+                answered = invalid = True
             if incidents:
                 break
         if not readable:
@@ -96,6 +112,10 @@ def process(
         if invalid and not incidents:
             status = "degraded_llm"
             state.pending = [*state.pending, *group][:MAX_PENDING]
+            continue
+        if refused and not reviewed:
+            withheld += group
+            withheld_reads += candidates
             continue
         if article and incidents:
             known |= catalogue(incidents)
@@ -111,7 +131,7 @@ def process(
             )
         for item in [*candidates, *group]:
             state.seen[item.source.key] = today + timedelta(days=60)
-    return reports, "degraded_ingest" if groups and not processed else status
+    return finish("degraded_ingest" if groups and not processed else status)
 
 
 def allowance(name: str) -> float:
