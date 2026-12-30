@@ -84,10 +84,11 @@ def pre_exposure_window(event: ActiveEvent, storage: Storage, params: Parameters
 
 
 def event_base_strength(event: ActiveEvent, storage: Storage, params: Parameters) -> float:
+    vs = volume_scale(event.involved_volume_kg, event.volume_tier, event.supply_chain_level)
     return (
         params.severity_base[event.hazard_severity]
         * params.storages[storage].hazard_align_multiplier
-        * volume_scale(event.involved_volume_kg, event.volume_tier, event.supply_chain_level)
+        * float(max(vs, vs**params.small_volume_exp))
         * event.confidence
     )
 

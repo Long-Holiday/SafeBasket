@@ -33,7 +33,7 @@ from safebasket.model.impulse_curve import (
     renewal_psi_scalar,
 )
 from safebasket.model.risk_fusion import Forecast, fuse, percentages
-from safebasket.publish.emitter import reach_of
+from safebasket.publish.emitter import band, reach_of
 from safebasket.state.deduplicator import activate, aggregate
 
 
@@ -572,3 +572,39 @@ def test_unknown_volume_follows_supply_level_but_reported_volume_wins():
     assert unknown == sorted(unknown) and unknown[0] < unknown[1] < unknown[2]
     assert volume_scale(None, "massive_over_100t", "L1") == TIERS["massive_over_100t"]
     assert len({volume_scale(50.0, small, level) for level in LEVELS}) == 1
+
+
+@pytest.mark.parametrize("storage", STORAGES)
+def test_severity_decides_the_band_of_a_single_shop_with_one_report(report, refs, now, storage):
+    day = now.date()
+    source = Source(media="凤凰网", url="https://example.org/shop", published_at=day)
+    shop = activate(
+        report.model_copy(
+            update={
+                "supply_chain_level": "L1",
+                "explicit_destinations": [],
+                "is_seized_or_recalled": False,
+                "exposure_or_seizure_date": None,
+                "involved_volume_kg": None,
+                "volume_tier": "small_under_100kg",
+                "incident_date": day,
+                "media_sources": [source],
+            }
+        )
+    )
+    route = Network(*refs).spread(shop, storage)["230100"]
+    peaks = [
+        round(
+            100
+            * impulse(
+                shop.model_copy(update={"hazard_severity": severity}),
+                storage,
+                [route],
+                refs[2],
+                day,
+            ).max()
+        )
+        for severity in range(1, 6)
+    ]
+    assert peaks == sorted(set(peaks))
+    assert [band(peaks[s - 1]) for s in (1, 2, 4, 5)] == ["low", "low", "medium", "medium"]

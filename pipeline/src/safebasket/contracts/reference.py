@@ -90,6 +90,7 @@ class Parameters(Contract):
     diffusion_exponent: float = Field(default=0.62, gt=0, le=1)
     spill_volume_exp: float = Field(default=0.35, ge=0, le=1)
     seizure_volume_exp: float = Field(default=0.25, ge=0, le=1)
+    small_volume_exp: float = Field(default=0.50, gt=0, le=1)
     severity_spill_multiplier: dict[int, PositiveFloat] = Field(
         default_factory=lambda: {1: 0.90, 2: 0.95, 3: 1.00, 4: 1.12, 5: 1.22}
     )
