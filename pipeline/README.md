@@ -61,7 +61,7 @@ uv run python scripts/evaluate_recordings.py ../.recordings/new-batch
 
 `.github/workflows/pipeline-6h.yml` 在默认分支定时或手动运行，需要 Actions 写仓库权限、允许更新 `state-snapshot` 分支以及 `DEEPSEEK_API_KEY` Secret。单提交快照用 `--force-with-lease` 防覆盖，定期备份事件文件。`safebasket-data` Artifact 是供部署作业消费的**数据目录内容**。
 
-`deploy` 作业用该 Artifact 构建前端并发布到 Cloudflare Pages 项目 `safebasket`，模拟数据或零事件数据会被拒绝。需要 Secret `CLOUDFLARE_API_TOKEN`（Cloudflare Pages 编辑权限，只授权一个账号）和 Variable `VITE_TENCENT_MAP_KEY`。账号由 Token 识别，项目不存在时自动创建。未配置地图 Key 时页面不显示底图。
+`deploy` 作业用该 Artifact 构建前端并发布到 Cloudflare Pages 项目 `safebasket`，模拟数据或零事件数据会被拒绝。需要 Secret `CLOUDFLARE_API_TOKEN`（Cloudflare Pages 编辑权限）和 Variable `CLOUDFLARE_ACCOUNT_ID`、`VITE_TENCENT_MAP_KEY`。项目不存在时自动创建。未配置地图 Key 时页面不显示底图。
 
 ## 数学假设、校准与验证
 
