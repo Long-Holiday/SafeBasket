@@ -1,7 +1,21 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page, test } from "@playwright/test";
+import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
+import { verdict } from "@/features/today/verdict";
+import { type CityRisk, citySchema, eventsSchema, TODAY } from "@/shared/contract/risk";
+import { BANDS, bandOf } from "@/shared/contract/wording";
+import { monthDay } from "@/shared/lib/date";
 
 const styleUrl = "https://mapstyle.qpic.cn/fileupdate/jsauto/style";
+
+async function published(request: APIRequestContext, adcode: string): Promise<CityRisk> {
+  return citySchema.parse(await (await request.get(`/data/cities/${adcode}.json`)).json());
+}
+
+function reading({ series, dates }: CityRisk, food: string, day = TODAY): string {
+  const score = series[food]?.scores[day] ?? Number.NaN;
+  const label = day === TODAY ? "今天" : monthDay(dates[day] ?? "");
+  return `${label}，风险指数 ${score}，${BANDS[bandOf(score)].label}`;
+}
 
 async function openWithMap(page: Page) {
   await page.route(styleUrl, (route) => route.fulfill({
@@ -65,7 +79,8 @@ test("适老化硬约束：AAA 对比度、字号、点击区域、无横向滚�
   expect(offenders).toEqual([]);
 });
 
-test("点击底图在本地匹配最近城市，只请求对应城市数据并更新走势", async ({ page, baseURL }) => {
+test("点击底图在本地匹配最近城市，只请求对应城市数据并更新走势", async ({ page, request, baseURL }) => {
+  const harbin = await published(request, "230100");
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const foreign: string[] = [];
@@ -82,7 +97,7 @@ test("点击底图在本地匹配最近城市，只请求对应城市数据并�
   await expect(map).toHaveAttribute("data-view", "全国");
   await map.click();
   await expect(page).toHaveURL(/city=230100/);
-  await expect(page.getByRole("slider", { name: /冻猪肉风险走势/ })).toHaveAttribute("aria-valuetext", /风险指数 44，/);
+  await expect(page.getByRole("slider", { name: /冻猪肉风险走势/ })).toHaveAttribute("aria-valuetext", reading(harbin, "冻猪肉"));
   expect(cities).toEqual(["/data/cities/140100.json", "/data/cities/230100.json"]);
   expect(foreign).toEqual([styleUrl]);
   expect(errors).toEqual([]);
@@ -117,32 +132,40 @@ test("未配置 Key 或 SDK 不可用时，排行仍可用且不触发 CSP", asy
   expect(errors).toEqual([]);
 });
 
-test("家人打开链接后可换城市，下次直接回到所选城市", async ({ page }) => {
+test("家人打开链接后可换城市，下次直接回到所选城市", async ({ page, request }) => {
+  const harbin = await published(request, "230100");
   await page.goto("/?city=140100");
   await expect(page.getByRole("status").first()).toContainText("模拟演示数据");
   await page.getByRole("button", { name: /太原.*换城市/ }).click();
   await page.getByRole("searchbox").fill("heb");
   await page.getByRole("searchbox").press("Enter");
   await expect(page).toHaveURL(/city=230100/);
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("冻猪肉挑着买");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(verdict(harbin.daily_advice).join(""));
   await page.goto("/");
   await expect(page.getByRole("button", { name: /哈尔滨.*换城市/ })).toBeVisible();
 });
 
-test("走势图可用键盘逐日查看，地图可查看事件与波及城市", async ({ page }) => {
+test("走势图可用键盘逐日查看，地图可查看事件与波及城市", async ({ page, request }) => {
+  const taiyuan = await published(request, "140100");
+  const { events } = eventsSchema.parse(await (await request.get("/data/events.json")).json());
+  const reach = events.find(({ title }) => title.startsWith("哈尔滨大型冷库"))?.reach.length;
   await openWithMap(page);
   const chart = page.getByRole("slider", { name: /冻猪肉风险走势/ });
   await chart.focus();
   await chart.press("ArrowRight");
-  await expect(chart).toHaveAttribute("aria-valuetext", "12月30日，风险指数 25，平稳");
-  await page.getByRole("button", { name: /哈尔滨大型冷库.*波及 3 城/ }).click();
+  await expect(chart).toHaveAttribute("aria-valuetext", reading(taiyuan, "冻猪肉", TODAY + 1));
+  await page.getByRole("button", { name: new RegExp(`哈尔滨大型冷库.*波及 ${reach} 城`) }).click();
   await page.getByRole("button", { name: /长春.*报道点名/ }).click();
   await page.getByRole("button", { name: "看长春的买菜建议" }).click();
   await expect(page).toHaveURL(/city=220100/);
 });
 
-test("没有风险信号的城市不列食材，并说明不等于检测合格", async ({ page }) => {
-  await page.goto("/?city=110000");
+test("没有风险信号的城市不列食材，并说明不等于检测合格", async ({ page, request }) => {
+  const summary: { cities: Record<string, { top_food: string | null }> } = await (
+    await request.get("/data/summary.json")
+  ).json();
+  const quiet = Object.entries(summary.cities).find(([, { top_food }]) => top_food === null)?.[0];
+  await page.goto(`/?city=${quiet}`);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("今天没有明显风险信号");
   await expect(page.getByText("没有报道不等于检测合格")).toBeVisible();
   await expect(page.getByRole("slider", { name: /风险走势/ })).toHaveCount(0);
