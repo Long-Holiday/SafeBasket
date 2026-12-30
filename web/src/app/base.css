@@ -20,6 +20,7 @@
   --high-mark: #a3171a;
   --on-high-mark: #ffffff;
   --high-wash: #fae3df;
+  --notice: #f3e8bf;
   --tone-0: #dfe7e1;
   --tone-1: #f3e8bf;
   --tone-2: #f3cf63;
@@ -53,11 +54,7 @@
     --low-wash: #151f1a;
     --medium-wash: #342b12;
     --high-wash: #3d1e1c;
-    --tone-0: #2b3831;
-    --tone-1: #57502f;
-    --tone-2: #8f7424;
-    --tone-3: #e59a1f;
-    --tone-4: #ff6a5c;
+    --notice: #57502f;
   }
 }
 [data-band="low"] {

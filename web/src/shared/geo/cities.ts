@@ -15,25 +15,6 @@ export function cityOf(adcode: string): City {
   return city;
 }
 
-const radians = Math.PI / 180;
-
-export function nearestCity(lat: number, lng: number): City {
-  const cosLat = Math.cos(lat * radians);
-  let best = Infinity;
-  let nearest = cityOf(DEFAULT_CITY);
-  for (const city of CITIES) {
-    const dLat = (city.lat - lat) * radians;
-    const dLng = (city.lon - lng) * radians;
-    const haversine = Math.sin(dLat / 2) ** 2
-      + cosLat * Math.cos(city.lat * radians) * Math.sin(dLng / 2) ** 2;
-    if (haversine < best) {
-      best = haversine;
-      nearest = city;
-    }
-  }
-  return nearest;
-}
-
 export const nickname = (official: string): string =>
   CITIES.find((city) => official.startsWith(city.name))?.name ?? official;
 

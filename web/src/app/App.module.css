@@ -26,7 +26,7 @@
 .disclaimer {
   margin: 0;
   padding: 0.6rem var(--gutter);
-  background: var(--tone-1);
+  background: var(--notice);
   text-align: center;
   text-wrap: balance;
 }

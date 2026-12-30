@@ -1,5 +1,6 @@
 import type { NationalEvent } from "@/shared/contract/risk";
 import { CITIES } from "@/shared/geo/cities";
+import { BORDERS, type Line, REGIONS } from "@/shared/geo/regions";
 import { type Curves, scoreOn, toneOf, TONES } from "./spread";
 
 export interface RiskView {
@@ -8,6 +9,36 @@ export interface RiskView {
   home: string;
   active: string | null;
   event: NationalEvent | null;
+}
+
+const INK = "#10201a";
+const LABELLED_TONE = 2;
+
+const northing = (lat: number) => (Math.asinh(Math.tan((lat * Math.PI) / 180)) * 180) / Math.PI;
+
+function trace(lines: readonly Line[]): Path2D {
+  const path = new Path2D();
+  for (const line of lines) {
+    line.forEach(([lon, lat], i) => (i ? path.lineTo(lon, northing(lat)) : path.moveTo(lon, northing(lat))));
+  }
+  return path;
+}
+
+const SHAPES = CITIES.map((city) => {
+  const rings = REGIONS.get(city.adcode) ?? [];
+  const lons = rings.flat().map(([lon]) => lon);
+  const north = Math.max(...rings.flat().map(([, lat]) => lat));
+  return { ...city, path: trace(rings), span: Math.max(...lons) - Math.min(...lons), north };
+});
+const CITY_BORDERS = trace(BORDERS.city);
+const PROVINCE_BORDERS = trace(BORDERS.province);
+
+function placement(map: TMap.Map) {
+  const west = map.projectToContainer(new TMap.LatLng(18, 73));
+  const east = map.projectToContainer(new TMap.LatLng(54, 135));
+  const scaleX = (east.x - west.x) / (135 - 73);
+  const scaleY = (east.y - west.y) / (northing(54) - northing(18));
+  return new DOMMatrix([scaleX, 0, 0, scaleY, west.x - 73 * scaleX, west.y - northing(18) * scaleY]);
 }
 
 export function drawRisk(canvas: HTMLCanvasElement, map: TMap.Map, view: RiskView) {
@@ -19,22 +50,44 @@ export function drawRisk(canvas: HTMLCanvasElement, map: TMap.Map, view: RiskVie
   const pixelHeight = Math.round(height * ratio);
   if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
   if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  ctx.clearRect(0, 0, width, height);
   const { curves, day, active, home, event } = view;
   const palette = getComputedStyle(canvas);
   const colors = TONES.map((_, i) => palette.getPropertyValue(`--tone-${i}`).trim());
-  const points = new Map(CITIES.map((city) => {
-    const { adcode, name, lat, lon } = city;
-    const { x, y } = map.projectToContainer(new TMap.LatLng(lat, lon));
+  const matrix = placement(map);
+  const regions = SHAPES.map(({ adcode, name, lat, lon, path, span, north }) => {
+    const { x, y } = matrix.transformPoint({ x: lon, y: northing(lat) });
+    const top = matrix.transformPoint({ x: lon, y: northing(north) }).y;
     const score = scoreOn(curves, adcode, day);
     const priority = adcode === active ? 3 : adcode === event?.origin_adcode ? 2 : adcode === home ? 1 : 0;
-    return [adcode, { name, x, y, score, priority }];
-  }));
+    return { adcode, name, x, y, top, path, span: span * matrix.a, score, tone: toneOf(score), priority };
+  }).sort((a, b) => b.priority - a.priority || b.score - a.score);
 
-  ctx.strokeStyle = "#10201a";
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  ctx.lineJoin = "round";
+
+  ctx.save();
+  ctx.transform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
+  const stroke = (path: Path2D, color: string, pixels: number) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = pixels / matrix.a;
+    ctx.stroke(path);
+  };
+  ctx.globalAlpha = 0.85;
+  for (const { path, tone } of regions) {
+    ctx.fillStyle = colors[tone] ?? "";
+    ctx.fill(path, "evenodd");
+  }
+  ctx.globalAlpha = 1;
+  stroke(CITY_BORDERS, "white", 0.5);
+  stroke(PROVINCE_BORDERS, "white", 1.5);
+  for (const { path, priority } of regions) if (priority) stroke(path, INK, priority === 3 ? 3 : 2);
+  ctx.restore();
+
+  const points = new Map(regions.map((region) => [region.adcode, region]));
   const origin = event && points.get(event.origin_adcode);
   if (origin) {
+    ctx.strokeStyle = INK;
     ctx.lineWidth = 2;
     for (const { adcode, relation } of event.reach.slice(0, 40)) {
       const to = points.get(adcode);
@@ -53,33 +106,23 @@ export function drawRisk(canvas: HTMLCanvasElement, map: TMap.Map, view: RiskVie
     ctx.setLineDash([]);
   }
 
-  const visible = [...points.values()]
-    .filter(({ x, y }) => x >= 0 && x <= width && y >= 0 && y <= height)
-    .sort((a, b) => a.priority - b.priority || a.score - b.score);
-  for (const { x, y, score, priority } of visible) {
-    ctx.beginPath();
-    ctx.arc(x, y, priority ? 8 : score ? 6 : 3, 0, Math.PI * 2);
-    ctx.fillStyle = colors[toneOf(score)] ?? "#dfe7e1";
-    ctx.fill();
-    ctx.lineWidth = priority ? 3 : 1;
-    ctx.stroke();
-  }
-
   ctx.font = `bold ${palette.fontSize} system-ui`;
   ctx.textAlign = "center";
-  ctx.fillStyle = "#10201a";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = INK;
   ctx.strokeStyle = "white";
   ctx.lineWidth = 4;
-  ctx.lineJoin = "round";
   const taken: { x: number; y: number; half: number }[] = [];
-  for (const { name, x, y, score, priority } of visible.reverse()) {
-    if (!priority && !score) continue;
+  for (const { name, x, y: center, top, span, score, tone, priority } of regions) {
     const text = score ? `${name} ${score}` : name;
     const half = ctx.measureText(text).width / 2 + 4;
-    if (x < half || x + half > width || y < 36) continue;
-    if (taken.some((p) => Math.abs(x - p.x) < half + p.half && Math.abs(y - p.y) < 32)) continue;
+    const fits = span >= half * 2;
+    if (!priority && tone < LABELLED_TONE && !(score && fits)) continue;
+    const y = fits ? center : top - 12;
+    if (x < half || x + half > width || y < 16 || y > height) continue;
+    if (taken.some((p) => Math.abs(x - p.x) < half + p.half && Math.abs(y - p.y) < 28)) continue;
     taken.push({ x, y, half });
-    ctx.strokeText(text, x, y - 13);
-    ctx.fillText(text, x, y - 13);
+    ctx.strokeText(text, x, y);
+    ctx.fillText(text, x, y);
   }
 }

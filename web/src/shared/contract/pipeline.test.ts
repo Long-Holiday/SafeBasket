@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { expect, it } from "vitest";
-import { CITIES, nearestCity } from "@/shared/geo/cities";
+import { CITIES } from "@/shared/geo/cities";
 import { citySchema, eventsSchema, metaSchema, timelineSchema } from "./risk";
 
 const data = new URL("../../../public/data/", import.meta.url);
@@ -29,9 +29,4 @@ it("腾讯地图城市坐标与参考表逐城一致", () => {
   expect(CITIES).toHaveLength(340);
   expect(CITIES.map(point)).toEqual(reference.map(point));
   expect(gzipSync(JSON.stringify(CITIES)).byteLength).toBeLessThan(15 * 1024);
-  expect(CITIES.filter((c) => nearestCity(c.lat, c.lon) !== c)).toEqual([]);
-});
-
-it("高纬度选城使用球面距离而非经纬度差平方和", () => {
-  expect(nearestCity(49, 122.2).name).toBe("呼伦贝尔");
 });

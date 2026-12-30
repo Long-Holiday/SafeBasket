@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { cityOf, nearestCity } from "@/shared/geo/cities";
+import { cityOf } from "@/shared/geo/cities";
+import { regionAt } from "@/shared/geo/regions";
 import { loadTencentMap } from "@/shared/geo/tencent";
 import styles from "./ChinaMap.module.css";
 import { drawRisk, type RiskView } from "./drawRisk";
@@ -10,7 +11,7 @@ interface Props extends RiskView {
   onPick: (adcode: string) => void;
 }
 
-const cityAt = ({ latLng }: TMap.MapEvent) => nearestCity(latLng.lat, latLng.lng).adcode;
+const cityAt = ({ latLng }: TMap.MapEvent) => regionAt(latLng.lat, latLng.lng);
 
 export function ChinaMap({ curves, day, home, active, view, event, onHover, onPick }: Props) {
   const container = useRef<HTMLDivElement>(null);
@@ -18,7 +19,10 @@ export function ChinaMap({ curves, day, home, active, view, event, onHover, onPi
   const [map, setMap] = useState<TMap.Map | null>(null);
   const [failed, setFailed] = useState(false);
   const center = view.close ? cityOf(event?.origin_adcode ?? home) : null;
-  const click = useEffectEvent((e: TMap.MapEvent) => onPick(cityAt(e)));
+  const click = useEffectEvent((e: TMap.MapEvent) => {
+    const adcode = cityAt(e);
+    if (adcode) onPick(adcode);
+  });
   const hover = useEffectEvent((e: TMap.MapEvent) => onHover(cityAt(e)));
 
   useEffect(() => {

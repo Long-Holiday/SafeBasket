@@ -79,7 +79,7 @@ test("适老化硬约束：AAA 对比度、字号、点击区域、无横向滚�
   expect(offenders).toEqual([]);
 });
 
-test("点击底图在本地匹配最近城市，只请求对应城市数据并更新走势", async ({ page, request, baseURL }) => {
+test("点击城市区块在本地判定所属城市，只请求对应城市数据并更新走势", async ({ page, request, baseURL }) => {
   const harbin = await published(request, "230100");
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));

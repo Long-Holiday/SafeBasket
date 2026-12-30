@@ -20,6 +20,10 @@ npm run lint && npm test && npm run build && npm run e2e
 
 在[腾讯位置服务控制台](https://lbs.qq.com/dev/console/application/mine)申请开通 JavaScript API GL 的浏览器 Key，并设置开发和部署域名白名单。复制 `web/.env.example` 为 `web/.env.local`，填入 `VITE_TENCENT_MAP_KEY`，然后重启 `npm run dev`。部署时在 `npm run build` 前提供该变量。浏览器 Key 会随前端发布，不能填入服务端密钥或 SK。
 
-全国区域进入视口附近时才加载 JavaScript API GL，只使用底图、视野和坐标投影。风险点与事件连线由浏览器本地绘制。未配置 Key 时不请求腾讯服务，仍可查看排行和事件。地图需要联网，部署时应保留 `public/_headers` 中的 CSP 和 SDK 自带的版权与审图信息。
+全国区域进入视口附近时才加载 JavaScript API GL，只使用底图、视野和坐标投影。城市色块与事件连线由浏览器本地绘制。未配置 Key 时不请求腾讯服务，仍可查看排行和事件。地图需要联网，部署时应保留 `public/_headers` 中的 CSP 和 SDK 自带的版权与审图信息。
 
-`npm run map` 使用 `data_ref/cities_340.json` 离线生成 `src/shared/geo/cities.json`。340 城中心经纬度随搜索索引一起打包。点击地图时，在本地按球面距离选择最近的城市中心，然后读取本站 `/data/cities/{adcode}.json` 更新走势。这个结果不是行政区划归属；不调用逆地理编码或区划查询。底图加载仍受腾讯位置服务配额限制。
+`npm run map` 使用 `data_ref/cities_340.json` 离线生成 `src/shared/geo/cities.json`。
+
+地图按城市区划填色，边界来自 DataV.GeoAtlas（GCJ-02，与腾讯底图一致），经简化后保存在 `src/shared/geo/regions.json`，随地图面板按需加载。更新边界时执行 `npm --prefix tools/atlas ci && node tools/atlas/build.mjs`，也可在命令后附上已下载的 `100000_full_city.json`。只绘制 340 城之间的内部界线，国界、港澳台和南海诸岛以腾讯底图为准。
+
+点击地图时，在本地判断落点所属的城市区划，然后读取本站 `/data/cities/{adcode}.json` 更新走势；落在海面、境外或未收录地区时不响应。不调用逆地理编码或区划查询。底图加载仍受腾讯位置服务配额限制。

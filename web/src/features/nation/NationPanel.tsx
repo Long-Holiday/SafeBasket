@@ -125,7 +125,7 @@ function Nation({ home, onCity, timeline, events }: Props & { timeline: Timeline
                   onCity(adcode);
                 }}
               />
-              <p className={styles.source}>点击地图，按最近的城市中心查看买菜建议和风险走势。</p>
+              <p className={styles.source}>点击城市区块，查看当地的买菜建议和风险走势。</p>
               <ul className={styles.legend} aria-label="图例">
                 {TONES.map((tone, index) => (
                   <li key={tone.label} data-tone={index}>
