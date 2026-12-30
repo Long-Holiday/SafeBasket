@@ -126,7 +126,7 @@ def emit(
         EventDigest(
             **dict(EventBrief.of(event)),
             event_id=event.event_id,
-            foods=event.food_names,
+            foods=[food.name for food in event.released_foods],
             is_contained=event.confirmed_no_distribution,
             reach=sorted(reached[event.event_id], key=lambda r: (-r.peak_score, r.adcode)),
         )

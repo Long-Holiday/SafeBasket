@@ -24,6 +24,7 @@ from safebasket.contracts.calibration import (
 from safebasket.contracts.event import ActiveEvent, resonance_scale
 from safebasket.contracts.reference import STORAGES, Adcode, City, Edge, Parameters, Storage
 
+from .distribution import ReleaseFlow, release_flows
 from .graph_diffusion import Network, distance_decay
 from .impulse_curve import (
     SOFT_CAP_CEILING,
@@ -61,6 +62,10 @@ def as_of_events(events: list[ActiveEvent], as_of: date) -> list[ActiveEvent]:
             event.model_copy(
                 update={
                     "media_sources": sources,
+                    "distribution_plan": event.distribution_plan
+                    if event.distribution_plan
+                    and any(s.url == event.distribution_plan.source_url for s in sources)
+                    else None,
                     "destination_control_sources": {
                         code: url
                         for code, url in event.destination_control_sources.items()
@@ -667,6 +672,7 @@ def evaluate_predictions(
 @dataclass(frozen=True)
 class _EventTerm:
     age: float
+    release_days: int
     dt: float
     weight: float
     var_path: float
@@ -691,19 +697,23 @@ def _prepare_terms(
     params: Parameters,
 ) -> list[list[_EventTerm]]:
     cfg = params.storages[storage]
-    by_date: dict[date, list[ActiveEvent]] = defaultdict(list)
-    spread_cache: dict[str, dict[str, tuple[float, float, float, int]]] = {}
+    by_date: dict[date, list[ReleaseFlow]] = {}
+    spread_cache: dict[tuple[str, int], dict[str, tuple[float, float, float, int]]] = {}
     unique_dates = sorted({r.inspection_date for r in records})
     for d in unique_dates:
-        by_date[d] = as_of_events(events, d)
+        by_date[d] = [
+            flow
+            for event in as_of_events(events, d)
+            for flow in release_flows(event, d)
+            if storage in flow.event.storages
+        ]
 
     terms_by_rec: list[list[_EventTerm]] = []
     for rec in records:
         rec_terms: list[_EventTerm] = []
-        for event in by_date[rec.inspection_date]:
-            if event.confirmed_no_distribution or storage not in event.storages:
-                continue
-            key = event.event_id
+        for flow in by_date[rec.inspection_date]:
+            event = flow.event
+            key = event.event_id, flow.stage
             if key not in spread_cache:
                 spread = network.spread_with_variance(event, storage)
                 spread_cache[key] = {
@@ -721,7 +731,7 @@ def _prepare_terms(
             weight, dt, var_path, hops = hit
             level = event.supply_chain_level
             w_pre = pre_exposure_window(event, storage, params)
-            age = float((rec.inspection_date - event.incident_date).days)
+            age = float((rec.inspection_date - event.release_start).days)
             if age <= -w_pre:
                 continue
             elapsed: float | None = None
@@ -731,8 +741,11 @@ def _prepare_terms(
             rec_terms.append(
                 _EventTerm(
                     age=age,
+                    release_days=event.distribution_plan.release.days
+                    if event.distribution_plan
+                    else 1,
                     dt=dt,
-                    weight=weight,
+                    weight=weight * flow.fraction,
                     var_path=var_path,
                     hops=hops,
                     dist_lag=params.supply_levels[level].dist_lag_days,
@@ -762,8 +775,13 @@ def _psi_for_records(
     flat = [t for terms in terms_by_rec for t in terms]
     if not flat:
         return [[] for _ in terms_by_rec]
+    days = np.array([t.release_days for t in flat])
+    if days.max() > 1:
+        flat = [t for t in flat for _ in range(t.release_days)]
+    starts = np.cumsum(days) - days
+    offsets = np.arange(len(flat)) - np.repeat(starts, days)
     psis = renewal_psi_batch(
-        age=np.array([t.age for t in flat], dtype=np.float64),
+        age=np.array([t.age for t in flat], dtype=np.float64) - offsets,
         mean=np.array([t.dt + t.dist_lag for t in flat], dtype=np.float64),
         var_path=np.array([t.var_path for t in flat], dtype=np.float64),
         hops=np.array([t.hops for t in flat], dtype=np.float64),
@@ -780,6 +798,8 @@ def _psi_for_records(
             [t.seizure_half_life * seizure_scale for t in flat], dtype=np.float64
         ),
     )
+    if days.max() > 1:
+        psis = np.add.reduceat(psis, starts) / days
     result: list[_PsiRec] = []
     pos = 0
     for terms in terms_by_rec:

@@ -72,6 +72,8 @@ def effective_seizure_half_life(
 
 
 def pre_exposure_window(event: ActiveEvent, storage: Storage, params: Parameters) -> float:
+    if event.distribution_plan:
+        return 0.0
     base = params.supply_levels[event.supply_chain_level].pre_exposure_days
     if base <= 0.0:
         return 0.0
@@ -242,7 +244,11 @@ def impulse(
     cfg = params.storages[storage]
     level = event.supply_chain_level
     offsets = np.arange(-TODAY, TODAY + 1, dtype=np.float64)
-    age = offsets + (today - event.incident_date).days
+    days = event.distribution_plan.release.days if event.distribution_plan else 1
+    age = (
+        np.arange(-TODAY - days + 1, TODAY + 1, dtype=np.float64)
+        + (today - event.release_start).days
+    )
     dt = np.array([p.estimated_transit_days for p in routes], dtype=np.float64)[:, None]
     weights = np.array([p.transfer_weight for p in routes], dtype=np.float64)[:, None]
     hops = np.array([max(1, len(p.path_cities) - 1) for p in routes], dtype=np.float64)[:, None]
@@ -256,6 +262,8 @@ def impulse(
     shape = np.clip((mean**2) / ((mean**2) / base_shape + var_path), 1.5, 6.0)
     lam = cfg.weibull_scale_lambda_days * shelf_scale
     p0 = _single_cohort_vec(age[None, :], shape, mean, cfg.weibull_shape_beta, lam)
+    if days > 1:
+        p0 = np.lib.stride_tricks.sliding_window_view(p0, days, axis=1).mean(axis=-1)
     w_pre = pre_exposure_window(event, storage, params)
     pre_gain = params.pre_exposure_gain
     if w_pre > 0.0 and pre_gain > 0.0:

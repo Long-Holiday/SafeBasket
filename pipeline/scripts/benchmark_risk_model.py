@@ -388,12 +388,17 @@ def _metric_delta(new: EvaluationMetrics, ref: EvaluationMetrics) -> dict[str, f
     }
 
 
-ML_VARIANTS = ("logistic", "random_forest", "gradient_boosting")
+ML_VARIANTS = ("logistic", "random_forest", "gradient_boosting", "physics_gbdt")
 
 
 def _predict_ml(
-    train: list[InspectionRecord], test: list[InspectionRecord], cities: dict[str, City]
+    train: list[InspectionRecord],
+    test: list[InspectionRecord],
+    cities: dict[str, City],
+    train_hazards: Vector,
+    test_hazards: Vector,
 ) -> dict[str, Vector]:
+    from sklearn.base import clone
     from sklearn.ensemble import GradientBoostingClassifier, RandomForestRegressor
     from sklearn.linear_model import LogisticRegression
     from sklearn.preprocessing import OneHotEncoder
@@ -409,6 +414,8 @@ def _predict_ml(
             for r in records
         ]
 
+    if max(r.inspection_date for r in train) >= min(r.inspection_date for r in test):
+        raise ValueError("Training must precede testing")
     encoder = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
     x = encoder.fit_transform(features(train))
     xt = encoder.transform(features(test))
@@ -427,6 +434,12 @@ def _predict_ml(
     )
     for classifier in (logistic, boosting):
         classifier.fit(rows, labels, sample_weight=weights[mask])
+    hybrid = clone(boosting)
+    hybrid.fit(
+        np.column_stack((rows, np.tile(train_hazards, 2)[mask])),
+        labels,
+        sample_weight=weights[mask],
+    )
     forest = RandomForestRegressor(
         n_estimators=200, bootstrap=False, min_samples_leaf=5, max_features=0.5, random_state=42
     )
@@ -435,7 +448,12 @@ def _predict_ml(
         "logistic": logistic.predict_proba(xt)[:, 1],
         "random_forest": forest.predict(xt),
         "gradient_boosting": boosting.predict_proba(xt)[:, 1],
+        "physics_gbdt": hybrid.predict_proba(np.column_stack((xt, test_hazards)))[:, 1],
     }
+
+
+def screening_blend(calibrated: Vector, physics_gbdt: Vector) -> Vector:
+    return (calibrated + physics_gbdt) / 2.0
 
 
 def _evaluate_real_cv(
@@ -458,6 +476,7 @@ def _evaluate_real_cv(
         for arr in np.array_split(np.arange(len(unique_dates)), eff_folds + 1)
     ]
 
+    hazards = _record_hazards(valid_insp, events, cities, edges, current_params)
     variant_names = (
         "baseline_eb",
         "legacy_uncalibrated",
@@ -466,6 +485,7 @@ def _evaluate_real_cv(
         "current_calibrated",
         "current_calibrated_with_logistics",
         *ML_VARIANTS,
+        "physics_gbdt_blend",
     )
     preds: dict[str, list[float]] = {name: [] for name in variant_names}
     all_n: list[int] = []
@@ -478,8 +498,10 @@ def _evaluate_real_cv(
     for m in range(1, eff_folds + 1):
         cutoff = blocks[m - 1][-1]
         test_dates = set(blocks[m])
-        train_insp = [r for r in valid_insp if r.inspection_date <= cutoff]
-        test_insp = [r for r in valid_insp if r.inspection_date in test_dates]
+        tr_idx = [i for i, r in enumerate(valid_insp) if r.inspection_date <= cutoff]
+        te_idx = [i for i, r in enumerate(valid_insp) if r.inspection_date in test_dates]
+        train_insp = [valid_insp[i] for i in tr_idx]
+        test_insp = [valid_insp[i] for i in te_idx]
         if not train_insp or not test_insp:
             continue
         train_events = as_of_events(events, cutoff)
@@ -535,8 +557,9 @@ def _evaluate_real_cv(
             }
         )
 
+        h_cur = hazards[te_idx]
         fold_preds = {
-            **_predict_ml(train_insp, test_insp, cities),
+            **_predict_ml(train_insp, test_insp, cities, hazards[tr_idx], h_cur),
             "baseline_eb": _predict_inspections(
                 test_insp, events, cities, edges, current_params, raw_eb_cal, use_events=False
             ),
@@ -557,7 +580,9 @@ def _evaluate_real_cv(
             ),
         }
         h_leg = _record_hazards(test_insp, events, cities, edges, legacy_params)
-        h_cur = _record_hazards(test_insp, events, cities, edges, current_params)
+        fold_preds["physics_gbdt_blend"] = screening_blend(
+            fold_preds["current_calibrated"], fold_preds["physics_gbdt"]
+        )
 
         for idx, rec in enumerate(test_insp):
             all_n.append(rec.sample_count)
@@ -660,6 +685,7 @@ def _evaluate_real_cv(
                 "current_calibrated",
                 "current_calibrated_with_logistics",
                 *ML_VARIANTS,
+                "physics_gbdt_blend",
             )
         }
         per_storage[storage] = {
@@ -674,6 +700,12 @@ def _evaluate_real_cv(
         "folds": fold_summaries,
         "rolling_origin_real_inspections": {k: v.model_dump() for k, v in overall_metrics.items()},
         "comparison_deltas": {
+            "physics_gbdt_minus_gradient_boosting": _metric_delta(
+                overall_metrics["physics_gbdt"], overall_metrics["gradient_boosting"]
+            ),
+            "blend_minus_current_calibrated": _metric_delta(
+                overall_metrics["physics_gbdt_blend"], overall_metrics["current_calibrated"]
+            ),
             "current_calibrated_minus_legacy_calibrated": _metric_delta(
                 overall_metrics["current_calibrated"], overall_metrics["legacy_calibrated"]
             ),

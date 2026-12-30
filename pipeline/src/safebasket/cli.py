@@ -305,9 +305,17 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
         )
     rules = Rules.model_validate(yaml.safe_load((ref / "rss_queries.yaml").read_bytes()))
     for event in [*state.events, *overrides.add_events]:
+        locations = [event.origin_location, *event.explicit_destinations]
+        plan = event.distribution_plan
+        if plan:
+            if not any(
+                s.url == plan.source_url and s.published_at <= today for s in event.media_sources
+            ):
+                raise ValueError("Distribution plan source not yet published")
+            for stage in plan.stages:
+                locations.extend([stage.location, *stage.destinations])
         if event.incident_date > today or any(
-            d.adcode not in cities or d != cities[d.adcode].location()
-            for d in [event.origin_location, *event.explicit_destinations]
+            d.adcode not in cities or d != cities[d.adcode].location() for d in locations
         ):
             raise ValueError("Invalid event date or location in manual overrides / snapshot")
     reports: list[Report] = []

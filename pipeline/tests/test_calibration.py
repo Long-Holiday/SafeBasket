@@ -588,9 +588,17 @@ def test_ml_weights_batches_and_ignores_test_counts(refs, monkeypatch):
     )
     train = [record, record.model_copy(update={"sample_count": 90, "fail_count": 0})]
     test = [r.model_copy(update={"inspection_date": date(2026, 4, 1)}) for r in train]
-    predictions = _predict_ml(train, test, cities)
+    hazard = np.array([0.0, 0.8])
+    predictions = _predict_ml(train, test, cities, np.zeros(2), hazard)
     for p in predictions.values():
         np.testing.assert_allclose(p, [0.02, 0.02], atol=1e-6)
+    with pytest.raises(ValueError, match="precede"):
+        _predict_ml(test, train, cities, hazard, hazard)
+
+    repeated = train * 20
+    fitted = _predict_ml(repeated, test, cities, np.tile(hazard[::-1], 20), hazard)
+    assert fitted["gradient_boosting"][0] == fitted["gradient_boosting"][1]
+    assert fitted["physics_gbdt"][0] < fitted["physics_gbdt"][1]
 
 
 def test_real_inspection_dataset_integrity_and_benchmark(refs):

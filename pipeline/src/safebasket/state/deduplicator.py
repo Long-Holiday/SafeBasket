@@ -108,6 +108,10 @@ def compatible(group: Sequence[Report]) -> bool:
     return (
         (max(days) - min(days)).days <= MAX_GAP_DAYS
         and len({r.batch_id for r in group if r.batch_id}) <= 1
+        and (
+            not any(r.distribution_plan for r in group)
+            or len({tuple(sorted(r.food_names)) for r in group}) == 1
+        )
         and all(share_food(a, b) for a, b in combinations(group, 2) if share_source(a, b))
     )
 
@@ -144,6 +148,11 @@ def activate(r: Report, previous: ActiveEvent | None = None) -> ActiveEvent:
         d.adcode: d for x in reports for d in x.explicit_destinations if d.adcode != origin
     }
     published = {s.url: s.published_at for s in sources.values()}
+    plan = max(
+        (x.distribution_plan for x in reports if x.distribution_plan),
+        key=lambda p: published[p.source_url],
+        default=None,
+    )
     controls: dict[str, str] = {}
     for report in reports:
         for code, url in report.destination_control_sources.items():
@@ -180,6 +189,7 @@ def activate(r: Report, previous: ActiveEvent | None = None) -> ActiveEvent:
             "batch_id": r.batch_id or (previous.batch_id if previous else None),
             "explicit_destinations": [destinations[k] for k in sorted(destinations)],
             "destination_control_sources": controls,
+            "distribution_plan": plan,
             "foods": [food for x in reports for food in x.foods],
             "subjects": list(dict.fromkeys(s for x in reports for s in x.subjects)),
             "hazard_severity": max(x.hazard_severity for x in reports),
@@ -213,5 +223,13 @@ def aggregate(
     return [
         e
         for key, e in sorted(indexed.items())
-        if key not in suppressed and ((today - e.incident_date).days <= 60 or significant(e))
+        if key not in suppressed
+        and (
+            (
+                today
+                - (e.distribution_plan.last_release if e.distribution_plan else e.incident_date)
+            ).days
+            <= 60
+            or significant(e)
+        )
     ]

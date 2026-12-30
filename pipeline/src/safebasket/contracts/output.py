@@ -76,7 +76,8 @@ class EventBrief(Contract):
 
     @classmethod
     def of(cls, event: ActiveEvent) -> "EventBrief":
-        sources = sorted(event.media_sources, key=lambda m: (-m.weight, m.url))
+        evidence = event.distribution_plan.source_url if event.distribution_plan else None
+        sources = sorted(event.media_sources, key=lambda m: (m.url != evidence, -m.weight, m.url))
         return EventBrief(
             title=event.title_concise,
             origin_adcode=event.origin_location.adcode,

@@ -14,7 +14,7 @@ from safebasket.contracts.calibration import (
     SeasonalHarmonic,
     StorageCalibration,
 )
-from safebasket.contracts.event import ActiveEvent, catalogue
+from safebasket.contracts.event import ActiveEvent
 from safebasket.contracts.output import (
     TODAY,
     Contribution,
@@ -25,6 +25,7 @@ from safebasket.contracts.output import (
 )
 from safebasket.contracts.reference import City, Edge, Parameters, Storage
 
+from .distribution import ReleaseFlow, release_flows
 from .graph_diffusion import Network
 from .impulse_curve import Vector, impulse
 
@@ -36,6 +37,7 @@ class Impact:
     event: ActiveEvent
     propagation: Propagation
     values: Vector
+    flow: ReleaseFlow | None = None
 
 
 def seasonal_factor(day: date, harmonic: SeasonalHarmonic) -> float:
@@ -65,13 +67,19 @@ def percentages(shares: Vector) -> list[int]:
 
 
 def explain(impact: Impact, day: int, share: int) -> Contribution:
-    e, route = impact.event, impact.propagation
+    e = impact.flow.event if impact.flow else impact.event
+    route = impact.propagation
     relation = {
         "explicit_destination": "报道点名流向",
         "inferred": "模型推测，非确认流向",
         "local": "本地事件",
     }[route.relation]
     reason = f"{e.origin_location.city} {e.supply_chain_level}，{relation}"
+    if impact.flow and impact.flow.stage:
+        reason = f"第{impact.flow.stage}次加工后，{reason}"
+    if e.distribution_plan:
+        release = e.distribution_plan.release
+        reason += f"，{release.first} 至 {release.last} 出货"
     if route.estimated_transit_days:
         reason += f"，估算运输 {route.estimated_transit_days:.1f} 天"
     control = e.control_date(route.target_adcode)
@@ -200,8 +208,13 @@ class Forecast:
         self.calibration = calibration
 
     def impacts(self, event: ActiveEvent) -> Iterator[tuple[str, Storage, Impact]]:
-        if event.confirmed_no_distribution:
-            return
+        for flow in release_flows(event, self.today):
+            yield from self._flow_impacts(event, flow)
+
+    def _flow_impacts(
+        self, source: ActiveEvent, flow: ReleaseFlow
+    ) -> Iterator[tuple[str, Storage, Impact]]:
+        event = flow.event
         for storage in sorted(event.storages):
             spread = self.network.spread_with_variance(event, storage)
             routes = [item.propagation for item in spread.values()]
@@ -219,7 +232,7 @@ class Forecast:
                 media_elasticity=fitted.media_hazard_weight if fitted else None,
             )
             for (code, item), row in zip(spread.items(), values, strict=True):
-                yield code, storage, Impact(event, item.propagation, row)
+                yield code, storage, Impact(source, item.propagation, row * flow.fraction, flow)
 
     def significant_today(self, event: ActiveEvent) -> bool:
         return any(i.values[TODAY] >= 0.01 for _, _, i in self.impacts(event))
@@ -228,13 +241,14 @@ class Forecast:
         self, events: list[ActiveEvent]
     ) -> Iterator[tuple[City, dict[str, Series], dict[str, Trace]]]:
         ordered = sorted(events, key=lambda e: e.event_id)
-        storages = catalogue(ordered)
+        storages: dict[str, set[Storage]] = defaultdict(set)
         impacts: dict[str, dict[str, list[Impact]]] = defaultdict(lambda: defaultdict(list))
         for event in ordered:
             for code, storage, impact in self.impacts(event):
                 if impact.values.max() > 0:
-                    for food in event.foods:
+                    for food in (impact.flow.event if impact.flow else event).foods:
                         if food.storage == storage:
+                            storages[food.name].add(storage)
                             impacts[code][food.name].append(impact)
         for code, city in self.network.cities.items():
             traces: dict[str, Trace] = {}
@@ -245,7 +259,9 @@ class Forecast:
                     traces,
                     adcode=code,
                     today=self.today,
-                    fitted=self.calibration.storages[storages[food]] if self.calibration else None,
+                    fitted=self.calibration.storages[next(iter(storages[food]))]
+                    if self.calibration and len(storages[food]) == 1
+                    else None,
                 )
                 for food, items in impacts[code].items()
             }

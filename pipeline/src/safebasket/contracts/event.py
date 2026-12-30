@@ -187,11 +187,58 @@ class Rejected(Contract):
     reject_reason: Text
 
 
+class ReleaseWindow(Contract):
+    first: date
+    last: date
+
+    @model_validator(mode="after")
+    def bounded(self) -> Self:
+        if not 0 <= (self.last - self.first).days < 366:
+            raise ValueError("Release window must span 1 to 366 days")
+        return self
+
+    @property
+    def days(self) -> int:
+        return (self.last - self.first).days + 1
+
+
+class ProcessingStage(Contract):
+    location: Location
+    output: Food
+    release: ReleaseWindow
+    fraction: float = Field(gt=0, le=1, strict=True)
+    level: Level
+    destinations: list[Location] = Field(default_factory=list)
+
+
+class DistributionPlan(Contract):
+    source_url: Link
+    release: ReleaseWindow
+    stages: list[ProcessingStage] = Field(default_factory=list, max_length=8)
+
+    @property
+    def last_release(self) -> date:
+        return self.stages[-1].release.last if self.stages else self.release.last
+
+
 class Report(Incident):
     media_sources: list[Source] = Field(min_length=1)
+    distribution_plan: DistributionPlan | None = None
     confirmed_no_distribution: StrictBool = False
     destination_control_sources: dict[Adcode, Link] = Field(default_factory=dict)
     batch_id: Text | None = None
+
+    @property
+    def released_foods(self) -> list[Food]:
+        if not self.distribution_plan:
+            return self.foods
+        return [*self.foods, *(s.output for s in self.distribution_plan.stages)]
+
+    @property
+    def release_start(self) -> date:
+        return (
+            self.distribution_plan.release.first if self.distribution_plan else self.incident_date
+        )
 
     def control_date(self, target: str | None) -> date | None:
         if target != self.origin_location.adcode and any(
@@ -210,6 +257,28 @@ class Report(Incident):
         destinations = {d.adcode for d in self.explicit_destinations} - {
             self.origin_location.adcode
         }
+        plan = self.distribution_plan
+        if plan:
+            if self.confirmed_no_distribution or not any(
+                s.url == plan.source_url and s.published_at >= plan.last_release
+                for s in self.media_sources
+            ):
+                raise ValueError("Distribution plan requires dated evidence of actual releases")
+            if plan.stages and len(self.foods) != 1:
+                raise ValueError("Processing requires a single input food")
+            upstream = [self.origin_location, *self.explicit_destinations]
+            names = set(self.food_names)
+            last = plan.release.last
+            for stage in plan.stages:
+                if stage.location not in upstream or stage.release.first < last:
+                    raise ValueError("Processing must follow a documented upstream delivery")
+                if stage.output.name in names or (stage.destinations and stage.level == "L1"):
+                    raise ValueError(
+                        "Processing requires a distinct product and valid distribution level"
+                    )
+                names.add(stage.output.name)
+                upstream = [stage.location, *stage.destinations]
+                last = stage.release.last
         for code, url in self.destination_control_sources.items():
             if code not in destinations or not any(
                 s.url == url and s.published_at >= self.incident_date for s in self.media_sources
