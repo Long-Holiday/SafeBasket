@@ -3,6 +3,7 @@ import { CityPicker } from "@/features/city/CityPicker";
 import { ForecastPanel } from "@/features/forecast/ForecastPanel";
 import { RegionPanel } from "@/features/forecast/RegionPanel";
 import { Guide } from "@/features/guide/Guide";
+import { HealthTip } from "@/features/tip/HealthTip";
 import { FoodCards } from "@/features/today/FoodCards";
 import { TodayHero } from "@/features/today/TodayHero";
 import { cityBrief, regionBrief } from "@/features/today/brief";
@@ -148,6 +149,7 @@ export function App() {
             )}
           </div>
         )}
+        {report && <HealthTip version={report.meta.data_version} />}
         <NationSection home={place.level === "city" ? adcode : null} onCity={go} />
       </main>
       {report && <Guide meta={report.meta} />}

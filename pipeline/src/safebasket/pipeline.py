@@ -24,11 +24,14 @@ from .contracts.event import (
 )
 from .contracts.output import MetaPayload, Status
 from .contracts.reference import NATION, City
+from .contracts.tip import HealthTip
 from .extract.deepseek_client import DeepSeek, InvalidExtraction, Refused, Unavailable
 from .extract.evidence import confirmed_no_distribution
+from .extract.health_tip import discover
 from .extract.prefilter import Rules, cluster, reviewable, usable
 from .ingest.bing import Bing
 from .ingest.google import Google, spans
+from .ingest.literature import Literature
 from .ingest.news import Reader, collect
 from .model.risk_fusion import Forecast
 from .publish.emitter import emit
@@ -150,7 +153,7 @@ def gather(
     record_dir: Path | None = None,
     replay: Replay | None = None,
 ) -> tuple[list[Report], Status]:
-    recorder = None
+    recorder = literature = None
     with ExitStack() as stack:
         if replay:
             articles, failures = replay.articles, replay.inputs.failed_feeds
@@ -170,6 +173,7 @@ def gather(
             )
             google = Google(client, stack.enter_context(GoogleDecoder(timeout=8)))
             bing = Bing(client)
+            literature = Literature(client)
             windows = spans(now, hours)
             feeds = (google, bing, rules.queries, rules.backup, windows, hours)
             if record_dir:
@@ -230,6 +234,10 @@ def gather(
         if status == "healthy" and (failures or reader.failures >= 5):
             status = "degraded_ingest"
         if isinstance(extractor, DeepSeek):
+            if literature and (
+                tip := discover(extractor.request, literature.search, state.tips, now)
+            ):
+                state.add_tip(tip)
             state.meta.tokens = extractor.tokens
             state.meta.estimated_cny = extractor.spent
         else:
@@ -291,6 +299,8 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
     today = now.astimezone(CST).date()
     state.roll(now)
     if args.simulation:
+        sample = Path(__file__).with_name("health_tip.json").read_bytes()
+        state.add_tip(HealthTip.model_validate_json(sample))
         alert = Alert.model_validate_json(Path(__file__).with_name("harbin.json").read_bytes())
         source = Source(media="模拟数据", url="https://example.org/simulation", published_at=today)
         report = Report(
@@ -372,7 +382,8 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
             dir=None if args.dry_run or args.simulation else directory.parent
         ) as snapshot,
     ):
-        emit(Path(tmp), meta, set(cities), state.events, forecast.compute(state.events))
+        latest = state.tips[-1] if state.tips else None
+        emit(Path(tmp), meta, set(cities), state.events, forecast.compute(state.events), latest)
         FileStore(Path(snapshot)).save(state)
         if not args.dry_run:
             install(Path(tmp), out)

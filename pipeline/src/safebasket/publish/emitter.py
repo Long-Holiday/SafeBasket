@@ -23,6 +23,7 @@ from safebasket.contracts.output import (
     Version,
 )
 from safebasket.contracts.reference import City
+from safebasket.contracts.tip import HealthTip, TipPayload
 
 
 def band(score: int) -> Band:
@@ -91,6 +92,7 @@ def emit(
     expected: set[str],
     events: list[ActiveEvent],
     results: Iterable[tuple[City, dict[str, Series], dict[str, Trace]]],
+    tip: HealthTip | None,
 ) -> None:
     (out / "cities").mkdir()
     version = dict(Version(anchor_date=meta.anchor_date, data_version=meta.data_version))
@@ -136,4 +138,5 @@ def emit(
     widest = dict(sorted(timeline.items(), key=lambda item: (-len(item[1]), item[0])))
     write(out / "timeline.json", TimelinePayload(**version, dates=dates, scores=widest))
     write(out / "events.json", EventsPayload(**version, events=digests))
+    write(out / "health_tip.json", TipPayload(**version, tip=tip))
     write(out / "meta.json", meta)

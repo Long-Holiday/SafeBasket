@@ -14,9 +14,17 @@ from safebasket.contracts.output import (
     TimelinePayload,
 )
 from safebasket.contracts.reference import NATION
+from safebasket.contracts.tip import HealthTip, TipPayload
 from safebasket.pipeline import run
+from safebasket.reference import ROOT
 from safebasket.state.deduplicator import activate
 from safebasket.state.repository import FileStore, Snapshot
+
+
+@pytest.fixture
+def tip():
+    sample = ROOT / "pipeline/src/safebasket/health_tip.json"
+    return HealthTip.model_validate_json(sample.read_bytes())
 
 
 def test_full_run_offline_replay_and_corrupt_snapshot(tmp_path, now, report, monkeypatch):
@@ -64,7 +72,7 @@ def test_full_run_offline_replay_and_corrupt_snapshot(tmp_path, now, report, mon
     assert (out / "meta.json").read_bytes() == version
 
 
-def test_complete_outage_keeps_last_success_and_catches_up(tmp_path, now, report, monkeypatch):
+def test_complete_outage_keeps_last_success_and_catches_up(tmp_path, now, report, tip, monkeypatch):
     state = tmp_path / "state"
     state.mkdir()
     data = Snapshot(events=[activate(report)])
@@ -77,6 +85,7 @@ def test_complete_outage_keeps_last_success_and_catches_up(tmp_path, now, report
         return [], len(queries)
 
     monkeypatch.setattr("safebasket.pipeline.collect", fail)
+    monkeypatch.setattr("safebasket.pipeline.discover", lambda *_: tip)
     args = parser().parse_args(
         ["run", "--state-dir", str(state), "--out-dir", str(tmp_path / "data")]
     )
@@ -95,6 +104,10 @@ def test_complete_outage_keeps_last_success_and_catches_up(tmp_path, now, report
         + ["--out-dir", str(tmp_path / "replay/data")]
     )
     assert run(replayed, now + timedelta(days=30)) == meta
+    monkeypatch.setattr("safebasket.pipeline.discover", lambda *_: None)
+    later = run(args, now + timedelta(minutes=1))
+    published = TipPayload.model_validate_json((tmp_path / "data/health_tip.json").read_bytes())
+    assert (published.tip, published.data_version) == (tip, later.data_version)
 
 
 @pytest.mark.parametrize(
@@ -140,7 +153,8 @@ def test_simulation_never_reads_or_writes_real_state(tmp_path, now):
 
 
 @pytest.mark.parametrize(
-    "payload", [CityRiskPayload, EventsPayload, MetaPayload, SummaryPayload, TimelinePayload]
+    "payload",
+    [CityRiskPayload, EventsPayload, MetaPayload, SummaryPayload, TimelinePayload, TipPayload],
 )
 def test_published_fields_never_claim_food_is_safe(payload):
     schema = payload.model_json_schema()
@@ -217,6 +231,7 @@ def test_queries_option_filters_groups_and_rejects_unknown(tmp_path, now, monkey
         return [], 0
 
     monkeypatch.setattr("safebasket.pipeline.collect", fake_collect)
+    monkeypatch.setattr("safebasket.pipeline.discover", lambda *_: None)
     args = parser().parse_args(
         [
             "run",

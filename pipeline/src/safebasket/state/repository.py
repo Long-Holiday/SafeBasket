@@ -7,8 +7,10 @@ from pydantic import AwareDatetime, Field, TypeAdapter
 from safebasket.contracts.event import CST, ActiveEvent, Article, Report
 from safebasket.contracts.output import Status
 from safebasket.contracts.reference import Contract
+from safebasket.contracts.tip import HealthTip
 
 HEALTHY_FOR = timedelta(hours=24)
+MAX_TIPS = 120
 
 
 class RunMeta(Contract):
@@ -45,6 +47,10 @@ class Snapshot(Contract):
     seen: Seen = {}
     meta: RunMeta = RunMeta()
     pending: list[Article] = []
+    tips: list[HealthTip] = []
+
+    def add_tip(self, tip: HealthTip) -> None:
+        self.tips = [*self.tips, tip][-MAX_TIPS:]
 
     def roll(self, now: datetime) -> None:
         today = now.astimezone(CST).date()
@@ -67,7 +73,7 @@ class FileStore:
     def load(self) -> Snapshot:
         if not self.path.exists() or not any(self.path.iterdir()):
             return Snapshot()
-        pending = self.path / "pending.json"
+        pending, tips = self.path / "pending.json", self.path / "health_tips.json"
         return Snapshot(
             events=TypeAdapter(list[ActiveEvent]).validate_json(
                 (self.path / "events_active.json").read_bytes()
@@ -76,6 +82,9 @@ class FileStore:
             meta=RunMeta.model_validate_json((self.path / "run_meta.json").read_bytes()),
             pending=TypeAdapter(list[Article]).validate_json(pending.read_bytes())
             if pending.exists()
+            else [],
+            tips=TypeAdapter(list[HealthTip]).validate_json(tips.read_bytes())
+            if tips.exists()
             else [],
         )
 
@@ -87,4 +96,7 @@ class FileStore:
         (self.path / "run_meta.json").write_text(snapshot.meta.model_dump_json(), encoding="utf-8")
         (self.path / "pending.json").write_bytes(
             TypeAdapter(list[Article]).dump_json(snapshot.pending)
+        )
+        (self.path / "health_tips.json").write_bytes(
+            TypeAdapter(list[HealthTip]).dump_json(snapshot.tips)
         )

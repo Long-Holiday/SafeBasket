@@ -132,6 +132,26 @@ export const eventsSchema = z.object({
   ),
 });
 
+const text = z.string().check(z.minLength(1));
+
+export const healthTipSchema = z.object({
+  ...version,
+  tip: z.nullable(
+    z.object({
+      title: text,
+      misconception: text,
+      fact: text,
+      action: text,
+      evidence: z.object({
+        pmid: z.string().check(z.regex(/^[1-9]\d{0,8}$/)),
+        title: text,
+        journal: text,
+        year: z.int(),
+      }),
+    }),
+  ),
+});
+
 export type Band = z.infer<typeof band>;
 export type Meta = z.infer<typeof metaSchema>;
 export type CityRisk = z.infer<typeof citySchema>;

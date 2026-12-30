@@ -1,0 +1,14 @@
+{
+  "title": "刷完牙别马上用水漱口",
+  "misconception": "很多人刷完牙习惯用清水反复漱口，觉得这样更干净。",
+  "fact": "系统综述指出，用含氟牙膏刷牙后如果马上用水漱口，防蛀效果会变差。",
+  "action": "刷完牙后把泡沫吐掉，尽量别马上用清水漱口。",
+  "topic": "刷牙后别漱口",
+  "evidence": {
+    "pmid": "39776243",
+    "title": "Oral Health Care: A Systematic Review of Clinical Practice Guidelines.",
+    "journal": "Nursing & health sciences",
+    "year": 2025,
+    "quote": "Fluoride toothpaste is less effective if followed by rinsing with water."
+  }
+}

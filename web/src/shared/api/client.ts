@@ -4,6 +4,7 @@ import {
   type Meta,
   citySchema,
   eventsSchema,
+  healthTipSchema,
   metaSchema,
   timelineSchema,
 } from "@/shared/contract/risk";
@@ -53,6 +54,9 @@ export function createClient(fetcher: Fetcher) {
     async city(adcode: string): Promise<CitySnapshot> {
       const { meta, payload } = await versioned(citySchema, `cities/${adcode}`);
       return { meta, city: payload };
+    },
+    async healthTip() {
+      return (await versioned(healthTipSchema, "health_tip")).payload.tip;
     },
     async nation() {
       const [timeline, events] = await Promise.all([

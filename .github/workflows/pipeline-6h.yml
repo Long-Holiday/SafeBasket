@@ -36,8 +36,8 @@ jobs:
           previous=$(git ls-remote --heads origin "$ref" | cut -f1)
           if [ -n "$previous" ]; then
             git fetch --depth=1 origin "$ref"
-            for file in events_active.json run_meta.json url_seen.json pending.json; do
-              if [ "$file" = pending.json ] && ! git cat-file -e "$previous:$file"; then continue; fi
+            for file in events_active.json run_meta.json url_seen.json pending.json health_tips.json; do
+              if [[ "$file" =~ ^(pending|health_tips)\.json$ ]] && ! git cat-file -e "$previous:$file"; then continue; fi
               git show "$previous:$file" > ".state/$file"
             done
           fi

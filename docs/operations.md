@@ -2,13 +2,15 @@
 
 命令和相对路径以 `pipeline/` 为当前目录。
 
-产物目录包含 `meta.json`、`summary.json`、`cities/{adcode}.json`、`timeline.json`（各食材有风险城市的 29 天分数，按波及城市数排序）和 `events.json`（全国活跃事件及其波及城市）。
+产物目录包含 `meta.json`、`summary.json`、`cities/{adcode}.json`、`timeline.json`（各食材有风险城市的 29 天分数，按波及城市数排序）、`events.json`（全国活跃事件及其波及城市）和 `health_tip.json`（最新一条健康小贴士，尚未生成时 `tip` 为 `null`）。
 
 `meta.json` 指向本批次，`summary.json` 包含 340 城概览，`cities/{adcode}.json` 仅包含对该城市有风险信号的食材，按今日分数降序，每种从 D−14 到 D+14 共 29 个日点，没有信号时为空。读取时核对三个文件的 `data_version`（UTC 精确到秒），不同则重新获取。生成后先全量校验，再逐文件替换，最后更新 `meta.json`；整批原子上线应由静态托管层完成。
 
 `pipeline_status` 为 `healthy`、`degraded_ingest`、`degraded_llm` 或 `simulation`。`degraded_notice` 非空时调用方必须展示；`degraded_ingest` 只作运行记录，不带提示。低分或零分仅表示已收录事件的模型信号弱，**不代表检测合格或购买安全**。`peak_7d_score` 包含今天至 D+7；`trend_7d` 对比 D+7 与今天，相差至少 5 分才标记升降。分值达到 5 的当日、未来和部分历史拐点带归因；`mostly_residual` 为真表示该事件当日信号以残余为主，展示时必须说明不代表批次仍在售；`propagation_by_food` 区分同一事件在不同食材上的路径。只把 `explicit_destination` 解读为报道提及目的地，中转节点和时间始终是估算。展示新闻标题、摘要时使用纯文本，不渲染为 HTML。
 
-`.state/` 下 `events_active.json` 保存聚合事件，`url_seen.json` 保存规范化链接摘要及到期日，`run_meta.json` 保存成功时间、失败数及预算，`pending.json` 保存中断或抽取失败的候选新闻（最多 600 条，下一轮重新预筛，超过 72 小时且超出本轮回看窗口的不再送审）。仅空目录视为冷启动，损坏的状态会阻止覆盖发布。事件满 60 天后，仅在当前所有城市所有食材的单事件贡献都低于 1 分时移除。
+`.state/` 下 `events_active.json` 保存聚合事件，`url_seen.json` 保存规范化链接摘要及到期日，`run_meta.json` 保存成功时间、失败数及预算，`health_tips.json` 保存最近 120 条健康小贴士，用于避免重复，`pending.json` 保存中断或抽取失败的候选新闻（最多 600 条，下一轮重新预筛，超过 72 小时且超出本轮回看窗口的不再送审）。仅空目录视为冷启动，损坏的状态会阻止覆盖发布。事件满 60 天后，仅在当前所有城市所有食材的单事件贡献都低于 1 分时移除。
+
+每次在线运行在新闻抽取之后生成一条健康小贴士，与抽取共用预算。模型先按轮换的生活领域给出选题和检索词，程序到 PubMed 检索 2005 年以来的综述、荟萃分析和临床指南（排除撤稿），模型再依据摘要改写。所引论文必须来自检索结果，英文引文必须能在摘要中逐字找到，文案中的阿拉伯数字必须在摘要中出现，否则换下一个选题。这些检查不能保证中文转述完全准确，因此页面同时展示论文链接和就医提醒。全部选题都不成立、预算用尽或检索失败时沿用上一条，不影响 `pipeline_status`。
 
 `data_ref/manual_overrides.yaml` 支持 `suppress_event_ids` 和 `add_events`。后者每项采用 `contracts/event.py` 的 `Report`：按 `harbin.json` 的事件字段去掉 `is_valid_food_safety_alert`、`event_type`、`reject_reason`，补上 `media_sources: [{media: 媒体名, published_at: 'YYYY-MM-DD', url: https://...}]`。人工数据需填写正确的省、市、区划码；线上抽取会按省市名纠正代码。补录后会进快照，撤下请使用事件 ID 屏蔽。被屏蔽的 ID 不等于永久屏蔽所有后续不同标题的报道。
 

@@ -202,6 +202,29 @@ test("走势图可用键盘逐日查看，地图可查看事件与波及城市",
   await expect(page).toHaveURL(/city=220100/);
 });
 
+test("健康小贴士附论文链接和就医提醒", async ({ page }) => {
+  const tip = page.getByRole("region", { name: "健康小贴士" });
+  await page.goto("/?city=140100");
+  await expect(tip.getByRole("link", { name: /论文依据/ })).toHaveAttribute(
+    "href",
+    /^https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/\d+\/$/,
+  );
+  await expect(tip).toContainText("不能代替医生的建议");
+});
+
+test.describe(() => {
+  test.use({ serviceWorkers: "block" });
+
+  test("健康小贴士缺失时隐藏版块，不影响其他内容", async ({ page }) => {
+    await page.route("**/data/health_tip.json*", (route) => route.fulfill({ status: 404 }));
+    const missing = page.waitForResponse("**/data/health_tip.json*");
+    await page.goto("/?city=140100");
+    await missing;
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await expect(page.getByRole("region", { name: "健康小贴士" })).toHaveCount(0);
+  });
+});
+
 test("没有风险信号的城市不列食材，并说明不等于检测合格", async ({ page, request }) => {
   const summary: { cities: Record<string, { top_food: string | null }> } = await (
     await request.get("/data/summary.json")
