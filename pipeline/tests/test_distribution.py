@@ -73,9 +73,12 @@ def test_documented_chain_is_causal_and_conserves_shares(chain, refs):
     series, traces = outputs["220100"]
     assert "第2次加工" in series["猪肉罐头"].point_explanations[TODAY][0].reason
     assert traces[active.event_id].origin_adcode == "230100"
-    assert (
-        traces[active.event_id].propagation_by_food["冻分割肉"].relation == "explicit_destination"
-    )
+    routes = traces[active.event_id].propagation_by_food
+    thawed, canned = routes["冻分割肉"], routes["猪肉罐头"]
+    assert (thawed.relation, thawed.processing_stage) == ("explicit_destination", 1)
+    assert (canned.relation, canned.processing_stage) == ("local", 2)
+    assert canned.release == chain.distribution_plan.stages[1].release
+    assert traces[active.event_id].is_seized and canned.control_date is None
 
 
 def test_daily_cohorts_equal_single_release_average_and_match_calibration(chain, refs):

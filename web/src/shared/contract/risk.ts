@@ -50,11 +50,14 @@ const brief = {
   plain_summary: z.string(),
 };
 
-const propagation = z.object({
+const exposure = z.object({
   relation,
   path_cities: z.array(z.string()).check(z.minLength(1)),
   estimated_transit_days: z.number(),
   transfer_weight: unit,
+  control_date: z.nullable(day),
+  release: z.nullable(z.object({ first: day, last: day })),
+  processing_stage: z.int().check(z.gte(0)),
 });
 
 const series = z.object({
@@ -96,8 +99,7 @@ export const citySchema = z.object({
     z.string(),
     z.object({
       ...brief,
-      propagation,
-      propagation_by_food: z.record(food, propagation),
+      propagation_by_food: z.record(food, exposure),
     }),
   ),
   series: z.record(food, series),
@@ -130,10 +132,10 @@ export const eventsSchema = z.object({
 });
 
 export type Band = z.infer<typeof band>;
-export type Relation = z.infer<typeof relation>;
 export type Meta = z.infer<typeof metaSchema>;
 export type CityRisk = z.infer<typeof citySchema>;
 export type Series = z.infer<typeof series>;
+export type Exposure = z.infer<typeof exposure>;
 export type Trace = CityRisk["events"][string];
 export type Timeline = z.infer<typeof timelineSchema>;
 export type NationalEvent = z.infer<typeof eventsSchema>["events"][number];

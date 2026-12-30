@@ -19,6 +19,7 @@ from safebasket.contracts.output import (
     TODAY,
     Contribution,
     EventBrief,
+    Exposure,
     Propagation,
     Series,
     Trace,
@@ -38,6 +39,20 @@ class Impact:
     propagation: Propagation
     values: Vector
     flow: ReleaseFlow | None = None
+
+    @property
+    def released(self) -> ActiveEvent:
+        return self.flow.event if self.flow else self.event
+
+    @property
+    def exposure(self) -> Exposure:
+        plan = self.released.distribution_plan
+        return Exposure(
+            **dict(self.propagation),
+            control_date=self.released.control_date(self.propagation.target_adcode),
+            release=plan.release if plan else None,
+            processing_stage=self.flow.stage if self.flow else 0,
+        )
 
 
 def seasonal_factor(day: date, harmonic: SeasonalHarmonic) -> float:
@@ -67,26 +82,25 @@ def percentages(shares: Vector) -> list[int]:
 
 
 def explain(impact: Impact, day: int, share: int) -> Contribution:
-    e = impact.flow.event if impact.flow else impact.event
-    route = impact.propagation
+    e, route = impact.released, impact.exposure
     relation = {
         "explicit_destination": "报道点名流向",
         "inferred": "模型推测，非确认流向",
         "local": "本地事件",
     }[route.relation]
     reason = f"{e.origin_location.city} {e.supply_chain_level}，{relation}"
-    if impact.flow and impact.flow.stage:
-        reason = f"第{impact.flow.stage}次加工后，{reason}"
-    if e.distribution_plan:
-        release = e.distribution_plan.release
-        reason += f"，{release.first} 至 {release.last} 出货"
+    if route.processing_stage:
+        reason = f"第{route.processing_stage}次加工后，{reason}"
+    if route.release:
+        reason += f"，{route.release.first} 至 {route.release.last} 出货"
     if route.estimated_transit_days:
         reason += f"，估算运输 {route.estimated_transit_days:.1f} 天"
-    control = e.control_date(route.target_adcode)
     if route.relation == "explicit_destination":
-        reason += f"，{control} 报道当地处置" if control else "，缺少当地处置确认"
-    elif control:
-        reason += f"，{control} 查封或召回"
+        reason += (
+            f"，{route.control_date} 报道当地处置" if route.control_date else "，缺少当地处置确认"
+        )
+    elif route.control_date:
+        reason += f"，{route.control_date} 查封或召回"
     return Contribution(
         event_id=e.event_id,
         contribution_score=round(float(100 * impact.values[day])),
@@ -99,7 +113,7 @@ def trace(impact: Impact, food: str) -> Trace:
     return Trace(
         **dict(EventBrief.of(impact.event)),
         propagation=impact.propagation,
-        propagation_by_food={food: impact.propagation},
+        propagation_by_food={food: impact.exposure},
     )
 
 
@@ -163,7 +177,7 @@ def series_for(
             event_id = impact.event.event_id
             if event_id not in traces:
                 traces[event_id] = trace(impact, food)
-            traces[event_id].propagation_by_food[food] = impact.propagation
+            traces[event_id].propagation_by_food[food] = impact.exposure
             breakdown.append(explain(impact, i, share))
         points[i] = sorted(breakdown, key=lambda p: -p.share_pct)
     delta = scores[TODAY + 7] - scores[TODAY]
@@ -246,7 +260,7 @@ class Forecast:
         for event in ordered:
             for code, storage, impact in self.impacts(event):
                 if impact.values.max() > 0:
-                    for food in (impact.flow.event if impact.flow else event).foods:
+                    for food in impact.released.foods:
                         if food.storage == storage:
                             storages[food.name].add(storage)
                             impacts[code][food.name].append(impact)

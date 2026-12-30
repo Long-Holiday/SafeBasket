@@ -1,18 +1,16 @@
-import type { ReactNode } from "react";
 import type { EventBrief } from "@/shared/contract/risk";
 import { SUPPLY_LEVELS } from "@/shared/contract/wording";
 import { monthDay } from "@/shared/lib/date";
 import styles from "./EventFacts.module.css";
 
-const seizure = ({ is_seized, seizure_date }: EventBrief) =>
-  is_seized
-    ? `${seizure_date ? monthDay(seizure_date) : ""}有查封或召回报道，不代表外销批次已全部追回`
-    : "尚未见查封或召回报道";
+interface Props {
+  event: EventBrief;
+  control: string;
+}
 
-export const EventFacts = ({ event, children }: { event: EventBrief; children?: ReactNode }) => (
+export const EventFacts = ({ event, control }: Props) => (
   <>
     <p className={styles.summary}>{event.plain_summary}</p>
-    {children}
     <dl className={styles.facts}>
       <div>
         <dt>案发</dt>
@@ -20,7 +18,7 @@ export const EventFacts = ({ event, children }: { event: EventBrief; children?: 
       </div>
       <div>
         <dt>处置</dt>
-        <dd>{seizure(event)}</dd>
+        <dd>{control}</dd>
       </div>
       <div>
         <dt>环节</dt>

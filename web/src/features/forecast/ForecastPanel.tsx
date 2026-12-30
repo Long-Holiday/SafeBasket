@@ -50,8 +50,8 @@ export function ForecastPanel({ risk, food, series }: Props) {
         />
         {probability !== null && usual !== null && range && (
           <p className={styles.note}>
-            模型估计抽检不合格率约 {percent(probability)}（区间 {percent(range[0])} 到 {percent(range[1])}
-            ），平时约 {percent(usual)}。
+            另按历史抽检估计，今天本地同类储运食品抽检不合格率约 {percent(probability)}（区间{" "}
+            {percent(range[0])} 到 {percent(range[1])}），平时约 {percent(usual)}，与上方风险指数不是同一指标。
           </p>
         )}
         <DailyTable dates={risk.dates} series={risk.series} />

@@ -3,11 +3,10 @@ import { client } from "@/shared/api/client";
 import { useResource } from "@/shared/api/useResource";
 import {
   type NationalEvent,
-  type Relation,
   type Timeline,
   TODAY,
 } from "@/shared/contract/risk";
-import { bandOf } from "@/shared/contract/wording";
+import { bandOf, originControl, reachNote } from "@/shared/contract/wording";
 import { cityOf, nickname } from "@/shared/geo/cities";
 import { mapConfigured } from "@/shared/geo/tencent";
 import { monthDay } from "@/shared/lib/date";
@@ -18,11 +17,6 @@ import { DayPlayer } from "./DayPlayer";
 import styles from "./NationPanel.module.css";
 import { mergeCurves, ranking, scoreOn, TONES } from "./spread";
 
-const RELATIONS: Record<Relation, string> = {
-  local: "事发地",
-  explicit_destination: "报道点名",
-  inferred: "模型推算",
-};
 const LISTED = 8;
 
 interface Props {
@@ -50,7 +44,7 @@ function EventDetail({ event, onPick }: { event: NationalEvent; onPick: (adcode:
   return (
     <div className={styles.detail}>
       <h3>{event.title}</h3>
-      <EventFacts event={event} />
+      <EventFacts event={event} control={originControl(event)} />
       {event.reach.length > 0 ? (
         <>
           <h4>波及 {event.reach.length} 城，按最高分排列</h4>
@@ -58,7 +52,7 @@ function EventDetail({ event, onPick }: { event: NationalEvent; onPick: (adcode:
             rows={event.reach.map((item) => ({
               adcode: item.adcode,
               score: item.peak_score,
-              note: RELATIONS[item.relation],
+              note: reachNote(event, item),
             }))}
             onPick={onPick}
           />

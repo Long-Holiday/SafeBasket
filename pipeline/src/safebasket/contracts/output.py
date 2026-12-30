@@ -3,7 +3,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, PlainSerializer, model_validator
 
-from .event import ActiveEvent, FoodName, Source
+from .event import ActiveEvent, FoodName, ReleaseWindow, Source
 from .reference import Adcode, Contract, Level, Text, Unit
 
 type Score = Annotated[int, Field(ge=0, le=100, strict=True)]
@@ -56,6 +56,12 @@ class Propagation(Contract):
     ]
 
 
+class Exposure(Propagation):
+    control_date: date | None
+    release: ReleaseWindow | None
+    processing_stage: int = Field(ge=0)
+
+
 class Resonance(Contract):
     article_count: int = Field(ge=1)
     weighted_score: float = Field(gt=0)
@@ -98,7 +104,7 @@ class EventBrief(Contract):
 
 class Trace(EventBrief):
     propagation: Propagation
-    propagation_by_food: dict[FoodName, Propagation]
+    propagation_by_food: dict[FoodName, Exposure]
 
 
 class Reach(Contract):
