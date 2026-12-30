@@ -1,12 +1,13 @@
+import type { Curves } from "@/shared/contract/curves";
 import type { NationalEvent } from "@/shared/contract/risk";
 import { CITIES } from "@/shared/geo/cities";
 import { BORDERS, type Line, REGIONS } from "@/shared/geo/regions";
-import { type Curves, scoreOn, toneOf, TONES } from "./spread";
+import { scoreOn, toneOf, TONES } from "./spread";
 
 export interface RiskView {
   curves: Curves;
   day: number;
-  home: string;
+  home: string | null;
   active: string | null;
   event: NationalEvent | null;
 }

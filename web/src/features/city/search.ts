@@ -1,4 +1,8 @@
 import type { City } from "@/shared/geo/cities";
+import { NATION, type Place, PROVINCES } from "@/shared/geo/places";
+
+const REGION_QUERY_LENGTH = 2;
+const normalize = (input: string) => input.trim().toLowerCase().replace(/[\s市省']/g, "");
 
 function rank(city: City, query: string): number {
   if ([city.name, city.pinyin, city.initials].includes(query)) return 0;
@@ -9,13 +13,19 @@ function rank(city: City, query: string): number {
 }
 
 export function searchCities(cities: readonly City[], input: string): City[] {
-  const query = input.trim().toLowerCase().replace(/[\s市省']/g, "");
+  const query = normalize(input);
   if (!query) return [];
   return cities
     .map((city) => ({ city, order: rank(city, query) }))
     .filter(({ order }) => order < Infinity)
     .sort((a, b) => a.order - b.order)
     .map(({ city }) => city);
+}
+
+export function searchRegions(input: string): Place[] {
+  const query = normalize(input);
+  if (query.length < REGION_QUERY_LENGTH) return [];
+  return [NATION, ...PROVINCES].filter(({ name }) => normalize(name).startsWith(query));
 }
 
 export function groupByProvince(cities: readonly City[]): [string, City[]][] {

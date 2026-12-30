@@ -59,7 +59,7 @@ export function createClient(fetcher: Fetcher) {
         versioned(timelineSchema, "timeline"),
         versioned(eventsSchema, "events"),
       ]);
-      return { timeline: timeline.payload, events: events.payload.events };
+      return { meta: timeline.meta, timeline: timeline.payload, events: events.payload.events };
     },
   };
 }

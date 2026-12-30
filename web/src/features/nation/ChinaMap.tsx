@@ -18,7 +18,8 @@ export function ChinaMap({ curves, day, home, active, view, event, onHover, onPi
   const overlay = useRef<HTMLCanvasElement>(null);
   const [map, setMap] = useState<TMap.Map | null>(null);
   const [failed, setFailed] = useState(false);
-  const center = view.close ? cityOf(event?.origin_adcode ?? home) : null;
+  const focus = event?.origin_adcode ?? home;
+  const center = view.close && focus ? cityOf(focus) : null;
   const click = useEffectEvent((e: TMap.MapEvent) => {
     const adcode = cityAt(e);
     if (adcode) onPick(adcode);

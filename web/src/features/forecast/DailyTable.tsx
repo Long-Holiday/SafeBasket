@@ -1,9 +1,14 @@
-import { type CityRisk, TODAY } from "@/shared/contract/risk";
+import { TODAY } from "@/shared/contract/risk";
 import { bandOf } from "@/shared/contract/wording";
 import { monthDay } from "@/shared/lib/date";
 import styles from "./DailyTable.module.css";
 
-export const DailyTable = ({ dates, series }: Pick<CityRisk, "dates" | "series">) => (
+interface Props {
+  dates: string[];
+  series: Record<string, { scores: number[] }>;
+}
+
+export const DailyTable = ({ dates, series }: Props) => (
   <details className={styles.table}>
     <summary>查看各食材的每日分数</summary>
     <div className={styles.scroll} tabIndex={0} role="region" aria-label="每日分数表">

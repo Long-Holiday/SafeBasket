@@ -1,4 +1,5 @@
-import { type CityRisk, TODAY } from "@/shared/contract/risk";
+import { useState } from "react";
+import { TODAY } from "@/shared/contract/risk";
 import { bandOf } from "@/shared/contract/wording";
 import { BandBadge } from "@/shared/ui/BandBadge";
 import styles from "./FoodCards.module.css";
@@ -25,12 +26,14 @@ const DailyBars = ({ scores }: { scores: number[] }) => (
 );
 
 interface Props {
-  series: CityRisk["series"];
+  series: Record<string, { scores: number[]; today_score: number }>;
+  limit?: number;
   selected: string | undefined;
   onSelect: (food: string) => void;
 }
 
-export function FoodCards({ series, selected, onSelect }: Props) {
+export function FoodCards({ series, limit = Infinity, selected, onSelect }: Props) {
+  const [expanded, setExpanded] = useState(false);
   const foods = Object.entries(series);
   if (!foods.length) {
     return (
@@ -41,7 +44,7 @@ export function FoodCards({ series, selected, onSelect }: Props) {
   }
   return (
     <ul className={styles.cards}>
-      {foods.map(([food, { scores, today_score }]) => (
+      {(expanded ? foods : foods.slice(0, limit)).map(([food, { scores, today_score }]) => (
         <li key={food}>
           <button
             type="button"
@@ -56,6 +59,13 @@ export function FoodCards({ series, selected, onSelect }: Props) {
           </button>
         </li>
       ))}
+      {!expanded && foods.length > limit && (
+        <li>
+          <button type="button" className={styles.more} onClick={() => setExpanded(true)}>
+            展开其余 {foods.length - limit} 种
+          </button>
+        </li>
+      )}
     </ul>
   );
 }

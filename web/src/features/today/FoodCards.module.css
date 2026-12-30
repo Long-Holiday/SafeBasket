@@ -30,6 +30,19 @@
 .card[aria-pressed="true"] {
   background: var(--surface);
 }
+.more {
+  width: 100%;
+  height: 100%;
+  padding: 1rem 1.1rem;
+  border: 0;
+  border-radius: var(--round-lg) var(--round-lg) 0 0;
+  background: var(--card-rest);
+  color: var(--ink);
+  font-weight: 700;
+}
+.more:hover {
+  background: var(--surface);
+}
 .quiet {
   margin: 0;
   padding-bottom: 1.6rem;
@@ -69,6 +82,9 @@
   .card {
     grid-template: "name bars score badge" auto / 8.2rem 1fr 2.6rem 4.4rem;
     padding: 0.7rem var(--gutter);
+    border-radius: 0;
+  }
+  .more {
     border-radius: 0;
   }
   .card[aria-pressed="true"] {

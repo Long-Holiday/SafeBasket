@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 import { verdict } from "@/features/today/verdict";
-import { type CityRisk, citySchema, eventsSchema, TODAY } from "@/shared/contract/risk";
+import { type CityRisk, citySchema, eventsSchema, timelineSchema, TODAY } from "@/shared/contract/risk";
 import { BANDS, bandOf } from "@/shared/contract/wording";
 import { monthDay } from "@/shared/lib/date";
 
@@ -17,7 +17,7 @@ function reading({ series, dates }: CityRisk, food: string, day = TODAY): string
   return `${label}，风险指数 ${score}，${BANDS[bandOf(score)].label}`;
 }
 
-async function openWithMap(page: Page) {
+async function openWithMap(page: Page, adcode = "140100") {
   await page.route(styleUrl, (route) => route.fulfill({
     headers: { "Access-Control-Allow-Origin": "*" },
     json: {},
@@ -45,16 +45,16 @@ async function openWithMap(page: Page) {
     }
     Object.assign(window, { TMap: { Map: BaseMap, LatLng, LatLngBounds: class {} } });
   }, styleUrl);
-  await page.goto("/?city=140100");
+  await page.goto(`/?city=${adcode}`);
   await page.getByRole("heading", { name: "全国正在发生什么" }).scrollIntoViewIfNeeded();
   const map = page.getByRole("region", { name: /风险地图/ });
   await expect(map).toHaveAttribute("aria-busy", "false");
   return map;
 }
 
-test("适老化硬约束：AAA 对比度、字号、点击区域、无横向滚动", async ({ page }) => {
+for (const adcode of ["140100", "100000"]) test(`适老化硬约束：AAA 对比度、字号、点击区域、无横向滚动（${adcode}）`, async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await openWithMap(page);
+  await openWithMap(page, adcode);
   const { violations } = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
     .options({ rules: { "color-contrast-enhanced": { enabled: true } } })
@@ -132,17 +132,39 @@ test("未配置 Key 或 SDK 不可用时，排行仍可用且不触发 CSP", asy
   expect(errors).toEqual([]);
 });
 
-test("家人打开链接后可换城市，下次直接回到所选城市", async ({ page, request }) => {
+test("家人打开链接后可换地区，下次直接回到所选地区", async ({ page, request }) => {
   const harbin = await published(request, "230100");
   await page.goto("/?city=140100");
   await expect(page.getByRole("status").first()).toContainText("模拟演示数据");
-  await page.getByRole("button", { name: /太原.*换城市/ }).click();
+  await page.getByRole("button", { name: /太原.*换地区/ }).click();
   await page.getByRole("searchbox").fill("heb");
   await page.getByRole("searchbox").press("Enter");
   await expect(page).toHaveURL(/city=230100/);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(verdict(harbin.daily_advice).join(""));
   await page.goto("/");
-  await expect(page.getByRole("button", { name: /哈尔滨.*换城市/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /哈尔滨.*换地区/ })).toBeVisible();
+});
+
+test("从城市逐级放大到全省、全国汇总，再从汇总进入城市", async ({ page, request }) => {
+  const timeline = timelineSchema.parse(await (await request.get("/data/timeline.json")).json());
+  const highest = (region: string, food: string) =>
+    Math.max(...Object.entries(timeline.scores[food] ?? {})
+      .filter(([adcode]) => adcode.startsWith(region))
+      .map(([, scores]) => scores[TODAY] ?? 0));
+  const chart = page.getByRole("slider", { name: /冻猪肉风险走势/ });
+  await page.goto("/?city=140100");
+  await page.getByRole("button", { name: "看山西全省" }).click();
+  await expect(page).toHaveURL(/city=140000/);
+  await page.getByRole("button", { name: /^冻猪肉\s*\d/ }).click();
+  await expect(chart).toHaveAttribute("aria-valuetext", new RegExp(`风险指数 ${highest("14", "冻猪肉")}，`));
+  await page.getByRole("button", { name: "看全国" }).click();
+  await expect(page).toHaveURL(/city=100000/);
+  await page.getByRole("button", { name: /^冻猪肉\s*\d/ }).click();
+  await expect(chart).toHaveAttribute("aria-valuetext", new RegExp(`风险指数 ${highest("", "冻猪肉")}，`));
+  await page.reload();
+  await expect(page.getByRole("button", { name: /全国.*换地区/ })).toBeVisible();
+  await page.getByRole("region", { name: /冻猪肉分数最高的城市/ }).getByRole("button", { name: /^哈尔滨/ }).click();
+  await expect(page).toHaveURL(/city=230100/);
 });
 
 test("走势图可用键盘逐日查看，地图可查看事件与波及城市", async ({ page, request }) => {

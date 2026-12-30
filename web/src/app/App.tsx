@@ -1,18 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import { CityPicker } from "@/features/city/CityPicker";
 import { ForecastPanel } from "@/features/forecast/ForecastPanel";
+import { RegionPanel } from "@/features/forecast/RegionPanel";
 import { Guide } from "@/features/guide/Guide";
 import { FoodCards } from "@/features/today/FoodCards";
 import { TodayHero } from "@/features/today/TodayHero";
-import { verdict } from "@/features/today/verdict";
-import { cityOf } from "@/shared/geo/cities";
+import { cityBrief, regionBrief } from "@/features/today/brief";
+import { widerThan } from "@/shared/geo/places";
 import { recall, remember } from "@/shared/lib/storage";
 import styles from "./App.module.css";
 import { NationSection } from "./NationSection";
 import { notices } from "./notice";
 import { ShareButton } from "./ShareButton";
-import { linkTo, recentCities, useCity } from "./useCity";
-import { useCityRisk } from "./useCityRisk";
+import { linkTo, recentPlaces, usePlace } from "./usePlace";
+import { riskIn, useReport } from "./useReport";
+
+const REGION_FOODS = 9;
 
 function LargeText() {
   const [large, setLarge] = useState(() => recall("large_text") === "1");
@@ -28,12 +31,14 @@ function LargeText() {
 }
 
 export function App() {
-  const { adcode, chosen, choose } = useCity();
-  const { snapshot, pending, failed, retry } = useCityRisk(adcode);
+  const { place, chosen, choose } = usePlace();
+  const { adcode } = place;
+  const { report, pending, failed, retry } = useReport(adcode);
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<{ adcode: string; food: string } | null>(null);
   const detail = useRef<HTMLDivElement>(null);
-  const place = cityOf(adcode);
+  const risk = report && riskIn(report);
+  const brief = report && (report.city ? cityBrief(report.city) : regionBrief(report.region));
 
   useEffect(() => {
     document.title = `${place.name}买菜提醒 · 安心菜篮`;
@@ -56,19 +61,24 @@ export function App() {
     <>
       <button type="button" className={styles.city} onClick={() => setPicking(true)}>
         {place.name}
-        <span>{chosen ? "换城市" : "不是您的城市？点这里选"}</span>
+        <span>{chosen ? "换地区" : "不是您的城市？点这里选"}</span>
       </button>
-      {snapshot && (
+      {widerThan(place).map((region) => (
+        <button key={region.adcode} type="button" className={styles.action} onClick={() => go(region.adcode)}>
+          看{region.name}
+        </button>
+      ))}
+      {brief && (
         <ShareButton
-          text={`${place.name}买菜提醒：${verdict(snapshot.city.daily_advice).join("")}。点开看这两周的变化：`}
+          text={`${place.name}买菜提醒：${brief.phrases.join("")}。点开看这两周的变化：`}
           url={linkTo(adcode)}
         />
       )}
     </>
   );
-  const foods = Object.entries(snapshot?.city.series ?? {});
-  const [food, series] =
-    foods.find(([name]) => picked?.adcode === adcode && picked.food === name) ?? foods[0] ?? [];
+  const foods = Object.keys(risk?.series ?? {});
+  const food = foods.find((name) => picked?.adcode === adcode && picked.food === name) ?? foods[0];
+  const citySeries = food ? report?.city?.series[food] : undefined;
 
   return (
     <>
@@ -85,27 +95,36 @@ export function App() {
           个人学习工具，数据汇总自公开新闻报道，风险曲线为算法推演结果，仅供参考，不构成官方食品安全预警。
         </p>
       </header>
-      {snapshot && (
+      {report && (
         <div role="status" className={styles.notices}>
-          {notices(snapshot.meta, new Date(), failed).map((text) => (
+          {notices(report.meta, new Date(), failed).map((text) => (
             <p key={text}>{text}</p>
           ))}
         </div>
       )}
       <main aria-busy={pending}>
-        {snapshot ? (
-          <div className={styles.report} data-stale={snapshot.city.adcode !== adcode || undefined}>
-            <TodayHero risk={snapshot.city} notice={snapshot.meta.degraded_notice} actions={actions}>
-              <FoodCards series={snapshot.city.series} selected={food} onSelect={inspect} />
+        {report && risk && brief ? (
+          <div className={styles.report} data-stale={risk.adcode !== adcode || undefined}>
+            <TodayHero brief={brief} risk={risk} notice={report.meta.degraded_notice} actions={actions}>
+              <FoodCards
+                key={risk.adcode}
+                series={risk.series}
+                limit={report.region && REGION_FOODS}
+                selected={food}
+                onSelect={inspect}
+              />
             </TodayHero>
             <div ref={detail}>
-              {food && series && (
+              {food && report.city && citySeries && (
                 <ForecastPanel
                   key={`${adcode}-${food}`}
-                  risk={snapshot.city}
+                  risk={report.city}
                   food={food}
-                  series={series}
+                  series={citySeries}
                 />
+              )}
+              {food && report.region && (
+                <RegionPanel key={`${adcode}-${food}`} risk={report.region} food={food} onCity={go} />
               )}
             </div>
           </div>
@@ -125,11 +144,11 @@ export function App() {
             )}
           </div>
         )}
-        <NationSection home={adcode} onCity={go} />
+        <NationSection home={place.level === "city" ? adcode : null} onCity={go} />
       </main>
-      {snapshot && <Guide meta={snapshot.meta} />}
+      {report && <Guide meta={report.meta} />}
       {picking && (
-        <CityPicker recent={recentCities()} onPick={go} onClose={() => setPicking(false)} />
+        <CityPicker recent={recentPlaces()} onPick={go} onClose={() => setPicking(false)} />
       )}
     </>
   );

@@ -1,8 +1,10 @@
+import { peaks } from "@/shared/contract/curves";
 import { type CityRisk, TODAY } from "@/shared/contract/risk";
 import { BANDS, bandOf } from "@/shared/contract/wording";
 import { monthDay } from "@/shared/lib/date";
 
 const NAMED = 3;
+export const QUIET = ["今天没有", "明显风险信号"];
 
 function advise(foods: string[], action: string): string[] {
   if (!foods.length) return [];
@@ -14,13 +16,11 @@ function advise(foods: string[], action: string): string[] {
 export function verdict({ avoid_foods, caution_foods }: CityRisk["daily_advice"]): string[] {
   const avoid = advise(avoid_foods, caution_foods.length ? "先别买，" : "先别买");
   const phrases = [...avoid, ...advise(caution_foods, "挑着买")];
-  return phrases.length ? phrases : ["今天没有", "明显风险信号"];
+  return phrases.length ? phrases : QUIET;
 }
 
-export function outlook(series: CityRisk["series"], dates: string[]): string | null {
-  const daily = dates.map((_, index) =>
-    Math.max(0, ...Object.values(series).map(({ scores }) => scores[index] ?? 0)),
-  );
+export function outlook(series: Record<string, { scores: number[] }>, dates: string[]): string | null {
+  const daily = peaks(Object.values(series).map(({ scores }) => scores));
   const now = BANDS[bandOf(daily[TODAY] ?? 0)].floor;
   const ahead = daily.slice(TODAY + 1);
   const dateAt = (offset: number) => monthDay(dates[TODAY + 1 + offset] ?? "");

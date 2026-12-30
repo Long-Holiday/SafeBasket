@@ -14,6 +14,7 @@ npm run lint && npm test && npm run build && npm run e2e
 
 - `src/shared/contract/risk.ts` 对应 `pipeline/src/safebasket/contracts/output.py`，`npm test` 会用真实后端产物核对两端。
 - `src/features/` 下各目录互不引用，只依赖 `src/shared/`，由 ESLint 检查。
+- `?city=` 接受城市、省份（如 `370000`）和全国（`100000`）代码。全省、全国汇总由 `src/shared/contract/region.ts` 从 `timeline.json` 和 `events.json` 计算，每种食材逐日取辖区内城市的最高分。
 - `public/_headers` 声明缓存和内容安全策略，本地预览使用同一份策略。
 
 ## 腾讯地图

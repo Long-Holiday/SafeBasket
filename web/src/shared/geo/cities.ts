@@ -18,4 +18,4 @@ export function cityOf(adcode: string): City {
 export const nickname = (official: string): string =>
   CITIES.find((city) => official.startsWith(city.name))?.name ?? official;
 
-export const isMunicipality = (city: City): boolean => city.name === city.province;
+export const isMunicipality = ({ adcode }: City): boolean => adcode.endsWith("0000");

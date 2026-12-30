@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { client } from "@/shared/api/client";
 import { useResource } from "@/shared/api/useResource";
+import { ranking } from "@/shared/contract/curves";
 import {
   type NationalEvent,
   type Timeline,
@@ -11,33 +12,16 @@ import { cityOf, nickname } from "@/shared/geo/cities";
 import { mapConfigured } from "@/shared/geo/tencent";
 import { monthDay } from "@/shared/lib/date";
 import { BandBadge } from "@/shared/ui/BandBadge";
+import { CityRanking } from "@/shared/ui/CityRanking";
 import { EventFacts } from "@/shared/ui/EventFacts";
 import { ChinaMap } from "./ChinaMap";
 import { DayPlayer } from "./DayPlayer";
 import styles from "./NationPanel.module.css";
-import { mergeCurves, ranking, scoreOn, TONES } from "./spread";
-
-const LISTED = 8;
+import { mergeCurves, scoreOn, TONES } from "./spread";
 
 interface Props {
-  home: string;
+  home: string | null;
   onCity: (adcode: string) => void;
-}
-
-function Ranking({ rows, onPick }: { rows: { adcode: string; score: number; note: string }[]; onPick: (adcode: string) => void }) {
-  return (
-    <ol className={styles.ranking}>
-      {rows.slice(0, LISTED).map(({ adcode, score, note }) => (
-        <li key={adcode}>
-          <button type="button" onClick={() => onPick(adcode)}>
-            <span>{cityOf(adcode).name}</span>
-            <small>{note}</small>
-            <strong>{score}</strong>
-          </button>
-        </li>
-      ))}
-    </ol>
-  );
 }
 
 function EventDetail({ event, onPick }: { event: NationalEvent; onPick: (adcode: string) => void }) {
@@ -48,7 +32,7 @@ function EventDetail({ event, onPick }: { event: NationalEvent; onPick: (adcode:
       {event.reach.length > 0 ? (
         <>
           <h4>波及 {event.reach.length} 城，按最高分排列</h4>
-          <Ranking
+          <CityRanking
             rows={event.reach.map((item) => ({
               adcode: item.adcode,
               score: item.peak_score,
@@ -75,9 +59,10 @@ function Nation({ home, onCity, timeline, events }: Props & { timeline: Timeline
   const curves = useMemo(() => mergeCurves(timeline, food), [timeline, food]);
   const leaders = useMemo(() => ranking(curves, day), [curves, day]);
   const event = events.find((item) => item.event_id === eventId) ?? null;
-  const shown = cityOf(hovered ?? picked ?? home);
-  const shownScore = scoreOn(curves, shown.adcode, day);
-  const regionName = event ? nickname(event.origin_city) : cityOf(home).name;
+  const shownCode = hovered ?? picked ?? home;
+  const shown = shownCode ? cityOf(shownCode) : null;
+  const shownScore = shown ? scoreOn(curves, shown.adcode, day) : 0;
+  const regionName = event ? nickname(event.origin_city) : home && cityOf(home).name;
 
   return (
     <>
@@ -89,7 +74,7 @@ function Nation({ home, onCity, timeline, events }: Props & { timeline: Timeline
             </button>
           ))}
         </div>
-        {mapConfigured && (
+        {mapConfigured && regionName && (
           <div role="group" aria-label="地图范围" className={styles.segments}>
             <button type="button" aria-pressed={!view.close} onClick={() => setView({ close: false })}>
               全国
@@ -141,12 +126,14 @@ function Nation({ home, onCity, timeline, events }: Props & { timeline: Timeline
 
         <aside className={styles.side}>
           <div className={styles.callout}>
-            <p>
-              <b>{shown.name}</b>
-              <span>{shownScore} 分</span>
-              <BandBadge band={bandOf(shownScore)} />
-            </p>
-            {shown.adcode === home ? (
+            {shown && (
+              <p>
+                <b>{shown.name}</b>
+                <span>{shownScore} 分</span>
+                <BandBadge band={bandOf(shownScore)} />
+              </p>
+            )}
+            {!shown || shown.adcode === home ? (
               <p className={styles.hint}>从排行中选一座城市，查看它的分数</p>
             ) : (
               <button type="button" onClick={() => onCity(shown.adcode)}>
@@ -182,7 +169,7 @@ function Nation({ home, onCity, timeline, events }: Props & { timeline: Timeline
               {leaders.length > 0 && (
                 <>
                   <h3>{day === TODAY ? "今天" : monthDay(timeline.dates[day] ?? "")}分数最高的城市</h3>
-                  <Ranking
+                  <CityRanking
                     rows={leaders.map((item) => ({ ...item, note: cityOf(item.adcode).province }))}
                     onPick={setPicked}
                   />

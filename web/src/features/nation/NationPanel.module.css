@@ -129,13 +129,10 @@
   margin: 0;
   line-height: 1.45;
 }
-.events,
-.ranking {
+.events {
   margin: 0;
   padding: 0;
   list-style: none;
-}
-.events {
   max-height: 24rem;
   overflow-y: auto;
 }
@@ -162,25 +159,6 @@
 }
 .events small {
   display: block;
-}
-.ranking button {
-  display: grid;
-  grid-template-columns: 1fr auto 2.6rem;
-  align-items: center;
-  gap: 0.8rem;
-  width: 100%;
-  padding: 0;
-  border: 0;
-  border-top: 1px solid var(--line);
-  background: none;
-  text-align: left;
-}
-.ranking button:hover {
-  background: var(--ground);
-}
-.ranking strong {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
 }
 .placeholder {
   display: grid;

@@ -3,7 +3,7 @@ import styles from "./App.module.css";
 
 const NationPanel = lazy(() => import("@/features/nation/NationPanel"));
 
-export function NationSection(props: { home: string; onCity: (adcode: string) => void }) {
+export function NationSection(props: { home: string | null; onCity: (adcode: string) => void }) {
   const section = useRef<HTMLElement>(null);
   const [near, setNear] = useState(false);
   useEffect(() => {
