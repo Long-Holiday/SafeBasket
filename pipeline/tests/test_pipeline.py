@@ -1,3 +1,4 @@
+import re
 from datetime import timedelta
 
 import pytest
@@ -7,6 +8,7 @@ from safebasket.cli import parser, run
 from safebasket.contracts.output import (
     CityRiskPayload,
     EventsPayload,
+    MetaPayload,
     SummaryPayload,
     TimelinePayload,
 )
@@ -95,3 +97,17 @@ def test_simulation_never_reads_or_writes_real_state(tmp_path, now):
     meta = run(args, now - timedelta(days=365))
     assert meta.pipeline_status == "simulation" and meta.active_event_count == 1
     assert not out.exists() and not state.exists()
+
+
+@pytest.mark.parametrize(
+    "payload", [CityRiskPayload, EventsPayload, MetaPayload, SummaryPayload, TimelinePayload]
+)
+def test_published_fields_never_claim_food_is_safe(payload):
+    schema = payload.model_json_schema()
+    fields = {
+        name
+        for model in (schema, *schema.get("$defs", {}).values())
+        for name in model.get("properties", {})
+    }
+    assert fields
+    assert not {name for name in fields if re.search(r"safe|harmless|risk_?free", name)}

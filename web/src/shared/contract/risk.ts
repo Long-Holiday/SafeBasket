@@ -90,7 +90,7 @@ export const citySchema = z.object({
     headline: z.string(),
     avoid_foods: z.array(food),
     caution_foods: z.array(food),
-    safe_foods: z.array(food),
+    low_signal_foods: z.array(food),
   }),
   events: z.record(
     z.string(),

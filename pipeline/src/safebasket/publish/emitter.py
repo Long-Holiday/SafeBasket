@@ -58,7 +58,7 @@ def describe(
         headline=headline,
         avoid_foods=groups["high"],
         caution_foods=groups["medium"],
-        safe_foods=groups["low"],
+        low_signal_foods=groups["low"],
     )
     return summary, advice
 

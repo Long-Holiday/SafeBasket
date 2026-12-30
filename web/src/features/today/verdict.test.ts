@@ -26,7 +26,7 @@ it("结论同时覆盖暂避与留心的食材，过多时只点名前三种", (
     headline: "",
     avoid_foods: ["冻猪肉"],
     caution_foods: ["鲜猪肉", "牛蛙"],
-    safe_foods: [],
+    low_signal_foods: [],
   };
   expect(verdict(advice).join("")).toBe("冻猪肉先别买，鲜猪肉、牛蛙挑着买");
   const crowded = { ...advice, caution_foods: ["鲜猪肉", "牛蛙", "番茄", "菠菜"] };

@@ -164,7 +164,7 @@ class Advice(Contract):
     headline: Text
     avoid_foods: list[FoodName]
     caution_foods: list[FoodName]
-    safe_foods: list[FoodName]
+    low_signal_foods: list[FoodName]
 
 
 class CityRiskPayload(Version):
@@ -182,7 +182,7 @@ class CityRiskPayload(Version):
         if self.dates != [self.anchor_date + timedelta(days=i) for i in range(-14, 15)]:
             raise ValueError("Invalid timeline")
         advice = self.daily_advice
-        if advice.avoid_foods + advice.caution_foods + advice.safe_foods != list(self.series):
+        if advice.avoid_foods + advice.caution_foods + advice.low_signal_foods != list(self.series):
             raise ValueError("Advice must cover every food in descending risk order")
         for food, series in self.series.items():
             for points in series.point_explanations.values():
