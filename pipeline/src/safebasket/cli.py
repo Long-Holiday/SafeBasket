@@ -319,7 +319,7 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
         ):
             raise ValueError("Invalid event date or location in manual overrides / snapshot")
     reports: list[Report] = []
-    status: Status = "degraded_llm"
+    status = state.meta.carried(now)
     if args.simulation:
         status = "simulation"
     elif replay or (not args.skip_llm and not args.dry_run):
@@ -328,11 +328,7 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
         reports, status = gather(
             state, cities, rules, now, args.lookback_hours, None if replay else record_dir, replay
         )
-    if status == "healthy":
-        state.meta.last_success = now
-        state.meta.failures = 0
-    elif not args.skip_llm:
-        state.meta.failures += 1
+        state.meta.record(status, now)
     calibration = (
         CalibrationArtifact.model_validate_json(args.calibration.read_bytes())
         if args.calibration

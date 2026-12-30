@@ -1,19 +1,35 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Protocol
 
 from pydantic import AwareDatetime, Field, TypeAdapter
 
 from safebasket.contracts.event import CST, ActiveEvent, Article, Report
+from safebasket.contracts.output import Status
 from safebasket.contracts.reference import Contract
+
+HEALTHY_FOR = timedelta(hours=24)
 
 
 class RunMeta(Contract):
+    status: Status = "degraded_llm"
     last_success: AwareDatetime | None = None
     budget_date: date | None = None
     tokens: int = Field(default=0, ge=0)
     estimated_cny: float = Field(default=0, ge=0)
     failures: int = Field(default=0, ge=0)
+
+    def record(self, status: Status, now: datetime) -> None:
+        self.status = status
+        if status == "healthy":
+            self.last_success = now
+            self.failures = 0
+        else:
+            self.failures += 1
+
+    def carried(self, now: datetime) -> Status:
+        fresh = self.last_success is not None and now - self.last_success <= HEALTHY_FOR
+        return "degraded_llm" if self.status == "healthy" and not fresh else self.status
 
 
 class Overrides(Contract):

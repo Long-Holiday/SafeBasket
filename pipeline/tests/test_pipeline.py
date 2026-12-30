@@ -88,6 +88,37 @@ def test_complete_outage_keeps_last_success_and_catches_up(tmp_path, now, report
     assert run(replayed, now + timedelta(days=30)) == meta
 
 
+@pytest.mark.parametrize(
+    ("status", "hours", "expected"),
+    [
+        ("healthy", 23, "healthy"),
+        ("healthy", 25, "degraded_llm"),
+        ("degraded_ingest", 1, "degraded_ingest"),
+    ],
+)
+def test_offline_recompute_carries_status_until_news_is_stale(
+    tmp_path, now, report, status, hours, expected
+):
+    state = tmp_path / "state"
+    state.mkdir()
+    data = Snapshot(events=[activate(report)])
+    data.meta.status = status
+    data.meta.last_success = now - timedelta(hours=hours)
+    FileStore(state).save(data)
+    args = parser().parse_args(
+        ["run", "--skip-llm", "--state-dir", str(state), "--out-dir", str(tmp_path / "data")]
+    )
+    meta = run(args, now)
+    assert meta.pipeline_status == expected
+    assert (meta.degraded_notice is None) == (expected == "healthy")
+    saved = FileStore(state).load().meta
+    assert (saved.status, saved.last_success, saved.failures) == (
+        status,
+        data.meta.last_success,
+        0,
+    )
+
+
 def test_simulation_never_reads_or_writes_real_state(tmp_path, now):
     state = tmp_path / "state"
     out = tmp_path / "data"
