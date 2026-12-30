@@ -117,6 +117,7 @@ class Incident(Contract):
     exposure_or_seizure_date: date | None
     is_seized_or_recalled: StrictBool
     foods: Annotated[list[Food], Field(min_length=1), AfterValidator(merge_foods)]
+    subjects: list[Text] = []
     hazard_type: Text
     hazard_severity: StrictInt = Field(ge=1, le=5)
     supply_chain_level: Level

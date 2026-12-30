@@ -15,6 +15,11 @@ from safebasket.contracts.event import TIERS, ActiveEvent, Report, resonance_sca
 
 jieba.setLogLevel(logging.WARNING)
 MAX_GAP_DAYS = 7
+COMPANY = r"股份|有限责任公司|有限公司|集团|公司"
+GENERIC = re.compile(
+    r"(?:[某一两二三四五六七八九十多]+[家个])?(?:涉事|某|当地|定点|生猪|自助|大型|连锁)*"
+    r"(?:食品|肉制品|肉类|屠宰|加工|批发|农贸|生鲜|餐饮|水果|蔬菜)*(?:超市|企业|厂|场|市场|餐厅|饭店|商店|店|商行|摊位|食品)?"
+)
 HAN_WORD = re.compile(r"[\u4e00-\u9fff]{2,}")
 
 
@@ -43,26 +48,40 @@ def shared_rarity(a: str, b: str, place: str) -> float:
     return sum(x[w] ** 2 for w in x.keys() & y.keys()) / norm if norm else 0
 
 
+def trade_names(report: Report) -> set[str]:
+    place = [report.origin_location.province, report.origin_location.city]
+    known = "|".join(re.escape(x) for p in place for x in (p, p.rstrip("省市")))
+    names = {re.sub(rf"{known}|{COMPANY}", "", subject) for subject in report.subjects}
+    return {name for name in names if len(name) > 1 and not GENERIC.fullmatch(name)}
+
+
+def same_subject(a: Report, b: Report) -> bool:
+    return any(x in y or y in x for x in trade_names(a) for y in trade_names(b))
+
+
 def similarity(a: Report, b: Report) -> float:
     if (
         a.origin_location.adcode != b.origin_location.adcode
-        or a.hazard_type != b.hazard_type
         or not any(x in y or y in x for x in a.food_names for y in b.food_names)
         or abs((a.incident_date - b.incident_date).days) > MAX_GAP_DAYS
         or (a.batch_id and b.batch_id and a.batch_id != b.batch_id)
     ):
         return 0
+    if same_subject(a, b):
+        return 1.5
+    place = a.origin_location.province + a.origin_location.city
+    title = shared_rarity(a.title_concise, b.title_concise, place)
+    if a.hazard_type != b.hazard_type:
+        return title if title >= 0.60 else 0
     if {s.key for s in a.media_sources} & {s.key for s in b.media_sources}:
         return 2
     if a.involved_volume_kg and a.involved_volume_kg == b.involved_volume_kg:
         return 1
-    place = a.origin_location.province + a.origin_location.city
     x, y = (frozenset(w for w in tokens(r.title_concise) if w not in place) for r in (a, b))
     ratio = token_set_ratio(" ".join(sorted(x)), " ".join(sorted(y))) / 100
     x = x | tokens(a.plain_summary_for_elderly)
     y = y | tokens(b.plain_summary_for_elderly)
     jaccard = len(x & y) / max(1, len(x | y))
-    title = shared_rarity(a.title_concise, b.title_concise, place)
     text = shared_rarity(
         a.title_concise + "\n" + a.plain_summary_for_elderly,
         b.title_concise + "\n" + b.plain_summary_for_elderly,
@@ -143,6 +162,7 @@ def activate(r: Report, previous: ActiveEvent | None = None) -> ActiveEvent:
             "batch_id": r.batch_id or (previous.batch_id if previous else None),
             "explicit_destinations": [destinations[k] for k in sorted(destinations)],
             "foods": [food for x in reports for food in x.foods],
+            "subjects": list(dict.fromkeys(s for x in reports for s in x.subjects)),
             "hazard_severity": max(x.hazard_severity for x in reports),
             "supply_chain_level": "L2" if destinations and level == "L1" else level,
         }

@@ -23,6 +23,7 @@ _PUBLICATION = re.compile(
     r"|[，,]?\s*[^，,。；\n]{0,35}?(?:发布(?:了)?(?:情况通报|通[报告]|《)|报道|记者获悉))"
 )
 _FOLLOWUP = re.compile(r"约谈|挂牌督办|新闻发布会|审查起诉|开庭|判决|宣判|召开.{0,10}会议")
+_EXPOSURE = re.compile(r"曝光|暗访|揭露|卧底|揭秘")
 _CONTROL = re.compile(r"查封|查扣|查获|封存|扣押|没收|召回|下架|销毁|收缴|扣留")
 _SHIPMENT = re.compile(
     r"(?:发|运|销|售|供|送|调|输|流|卖|配送|销售|出售|供应|批发|运送|输送|发货)(?:往|至|到|向|给|入)|运抵"
@@ -104,7 +105,9 @@ def timeline(text: str, published: date) -> Timeline:
         end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
         period = text[match.end() : end]
         context = re.split(r"[。！？；\n]", period, maxsplit=1)[0]
-        if _PUBLICATION.match(context):
+        if _PUBLICATION.match(context) and not (
+            _EXPOSURE.search(context) or has_control_action(context)
+        ):
             result.publications.add(anchor)
             continue
         if _FOLLOWUP.search(context) and not has_control_action(context):
@@ -145,6 +148,10 @@ def grounded_foods(foods: list[Food], known: Mapping[str, Storage], text: str) -
     ]
 
 
+def grounded_subjects(subjects: list[str], text: str) -> list[str]:
+    return list(dict.fromkeys(s for s in subjects if len(s) > 1 and s in text))
+
+
 def city_mentioned(name: str, text: str) -> bool:
     return bool(name and re.search(re.escape(name) + r"(?!省|自治区)", text))
 
@@ -153,7 +160,11 @@ def city_mentioned(name: str, text: str) -> bool:
 def place_pattern(city: str, province: str, counties: tuple[str, ...]) -> re.Pattern[str]:
     short = city.removesuffix("市")
     name = city if province == f"{short}省" else short
-    return re.compile("|".join([re.escape(name) + "(?!省|自治区)", *map(re.escape, counties)]))
+    region = re.sub(r"(?:省|市|(?:维吾尔|回族|壮族)?自治区)$", "", province)
+    stems = [region + n[:-1] for n in counties if len(n) > 2]
+    return re.compile(
+        "|".join([re.escape(name) + "(?!省|自治区)", *map(re.escape, [*counties, *stems])])
+    )
 
 
 def confirmed_destination(place: re.Pattern[str], text: str) -> bool:

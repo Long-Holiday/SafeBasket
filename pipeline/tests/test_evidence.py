@@ -1,9 +1,12 @@
+from datetime import date
+
 import pytest
 
 from safebasket.extract.evidence import (
     confirmed_destination,
     place_pattern,
     reported_destinations,
+    timeline,
 )
 
 
@@ -61,3 +64,21 @@ def test_scan_finds_every_recipient_but_ignores_cited_older_cases(refs):
     )
     found = reported_destinations(cities["230100"], cities.values(), text)
     assert {city.adcode for city in found} == {"371300", "371100", "230700"}
+
+
+def test_dated_exposure_and_seizure_notices_count_as_events():
+    text = (
+        "12月11日，澎湃新闻发布暗访调查报道，揭露两家屠宰企业收购病猪。"
+        "12月12日，联合调查组发布通报称涉案现场已被封存。"
+        "12月14日，市监局发布情况通报。"
+    )
+    found = timeline(text, date(2026, 12, 17))
+    assert found.events == {date(2026, 12, 11), date(2026, 12, 12)}
+    assert found.controls == {date(2026, 12, 12)}
+    assert found.publications == {date(2026, 12, 14)}
+
+
+def test_county_city_is_recognised_without_its_suffix(refs):
+    city = refs[0]["421300"]
+    place = place_pattern(city.city, city.province, city.counties)
+    assert place.search("湖北广水一超市的卤牛腱检出猪肉") and not place.search("广水东流")

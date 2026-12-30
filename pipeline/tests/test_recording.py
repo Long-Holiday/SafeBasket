@@ -75,6 +75,10 @@ def test_record_replays_raw_retries_without_network_or_budget(tmp_path, now, mon
     def block(*args, **kwargs):
         pytest.fail("Unexpected network client during replay")
 
+    again = cli.parser().parse_args(["run", "--reextract", str(directory)])
+    monkeypatch.setattr("googlenewsdecoder.GoogleDecoder", block)
+    assert cli.run(again, now).active_event_count == 1 and len(calls) == 3
+    calls.pop()
     monkeypatch.setattr(httpx, "Client", block)
     monkeypatch.setattr("openai.OpenAI", block)
     monkeypatch.setattr("googlenewsdecoder.GoogleDecoder", block)

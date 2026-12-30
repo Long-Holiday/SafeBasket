@@ -67,7 +67,8 @@ class Recorder:
 
 
 class Replay:
-    def __init__(self, path: Path, cities: dict[str, City]):
+    def __init__(self, path: Path, cities: dict[str, City], reextract: bool = False):
+        self.reextract = reextract
         self.inputs = Inputs.model_validate_json((path / "inputs.json").read_bytes())
         feeds = sorted((path / "rss").glob("*.xml"))
         primary = [feed for feed in feeds if not feed.name.endswith(".bing.xml")]
@@ -92,6 +93,8 @@ class Replay:
     def enrich(self, article: Article) -> Article:
         entry = self.enriched.get(article.source.key)
         if not entry:
+            if self.reextract:
+                return article
             raise ValueError(f"No recorded article for {article.source.key}")
         self.failures = entry.failures
         return entry.article

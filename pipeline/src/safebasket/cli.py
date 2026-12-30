@@ -130,15 +130,12 @@ def gather(
             articles, failures = replay.articles, replay.inputs.failed_feeds
             hours = replay.inputs.hours
             reader: Reader | Replay = replay
-            extractor: DeepSeek | Replay = replay
         else:
-            key = os.getenv("DEEPSEEK_API_KEY")
-            if not key:
+            if not os.getenv("DEEPSEEK_API_KEY"):
                 logger.warning("DEEPSEEK_API_KEY not configured, recomputing only")
                 return [], "degraded_llm"
             import httpx
             from googlenewsdecoder import GoogleDecoder
-            from openai import OpenAI
 
             last = state.meta.last_success
             hours = hours or (48 if last and now - last > timedelta(hours=12) else 24)
@@ -156,8 +153,19 @@ def gather(
             else:
                 articles, failures = collect(*feeds)
             reader = Reader(client, google, bing, recorder.page if recorder else None)
+        extractor: DeepSeek | Replay
+        if replay and not replay.reextract:
+            extractor = replay
+        else:
+            from openai import OpenAI
+
             api = stack.enter_context(
-                OpenAI(api_key=key, base_url="https://api.deepseek.com", timeout=25, max_retries=0)
+                OpenAI(
+                    api_key=os.environ["DEEPSEEK_API_KEY"],
+                    base_url="https://api.deepseek.com",
+                    timeout=60,
+                    max_retries=0,
+                )
             )
             extractor = DeepSeek(
                 api,
@@ -245,13 +253,22 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
     ref = args.ref_dir.resolve()
     if args.record and args.dry_run:
         raise ValueError("--record requires an online run")
-    if args.record and not os.getenv("DEEPSEEK_API_KEY"):
-        raise ValueError("Recording requires DEEPSEEK_API_KEY")
-    experiment = args.record or args.replay
+    if (args.record or args.reextract) and not os.getenv("DEEPSEEK_API_KEY"):
+        raise ValueError("Recording and re-extraction require DEEPSEEK_API_KEY")
+    recording = args.replay or args.reextract
+    experiment = args.record or recording
     default_state = ROOT / ".state"
     default_out = ROOT / ("dist/demo" if args.simulation else "web/public/data")
     if experiment:
-        target = experiment / ("replay" if args.replay else "online")
+        target = experiment / next(
+            name
+            for name, chosen in (
+                ("replay", args.replay),
+                ("reextract", args.reextract),
+                ("online", 1),
+            )
+            if chosen
+        )
         default_state, default_out = target / "state", target / "data"
     directory = (args.state_dir or default_state).resolve()
     out = (args.out_dir or default_out).resolve()
@@ -265,7 +282,7 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
     ):
         raise ValueError("Use separate output, state and reference directories")
     cities, edges, params = reference(ref)
-    replay = Replay(args.replay, cities) if args.replay else None
+    replay = Replay(recording, cities, bool(args.reextract)) if recording else None
     if replay:
         now, state = replay.inputs.now, replay.inputs.state
     else:
@@ -411,6 +428,12 @@ def parser() -> argparse.ArgumentParser:
         "--record", type=Path, metavar="DIR", help="Record a live run in a new directory"
     )
     mode.add_argument("--replay", type=Path, metavar="DIR", help="Reprocess a recording offline")
+    mode.add_argument(
+        "--reextract",
+        type=Path,
+        metavar="DIR",
+        help="Rerun the model on recorded articles without fetching news",
+    )
     mode.add_argument("--skip-llm", action="store_true", help="Offline recomputation")
     mode.add_argument(
         "--simulation",

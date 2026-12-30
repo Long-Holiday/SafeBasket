@@ -289,6 +289,38 @@ def test_retry_budget_and_queue(monkeypatch, refs, now, alert, article):
         assert len(calls) == 2
 
 
+def test_named_business_links_reports_with_different_hazard_labels(report, now):
+    def notice(url, title, hazard, *subjects):
+        source = Source(media=url, published_at=now.date(), url=f"https://example.org/{url}")
+        return report.model_copy(
+            update={
+                "title_concise": title,
+                "plain_summary_for_elderly": title,
+                "hazard_type": hazard,
+                "involved_volume_kg": None,
+                "subjects": list(subjects),
+                "media_sources": [source],
+            }
+        )
+
+    batch = notice("a", "抽检通报多批次不合格", "residue", "哈尔滨丰盛隆肉类制品厂", "某超市")
+    single = notice("b", "一厂家产品检出禁药", "illegal_additive", "丰盛隆肉类制品厂")
+    other = notice("c", "执法人员查处小作坊", "illegal_additive", "某超市")
+    events = aggregate([], [batch, single, other], set(), now.date(), lambda _: False)
+    assert sorted(len(e.media_sources) for e in events) == [1, 2]
+    first = notice("d", "广水超市卤牛腱子实为纯猪肉被罚", "label")
+    relabelled = notice("e", "湖北广水超市卤牛腱检出猪肉冒充牛肉", "other")
+    unrelated = notice("f", "超市牛肉检出禁用兽药", "illegal_additive")
+    events = aggregate([], [first, relabelled, unrelated], set(), now.date(), lambda _: False)
+    assert sorted(len(e.media_sources) for e in events) == [1, 2]
+
+
+def test_missing_seizure_date_does_not_discard_the_incident(alert, article, refs, now):
+    raw = alert.model_dump(mode="json") | {"exposure_or_seizure_date": None}
+    event = parse_result(json.dumps(raw), article, now.date(), refs[0], {})
+    assert event and not event.is_seized_or_recalled
+
+
 def test_failed_or_rejected_articles_do_not_lose_the_story(article, report, now):
     first, second = (
         article.model_copy(
