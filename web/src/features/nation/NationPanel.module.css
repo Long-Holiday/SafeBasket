@@ -31,7 +31,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem 1.2rem;
-  margin: 0.8rem 0 1.4rem;
+  margin: 0.8rem 0 0;
   padding: 0;
   list-style: none;
   font-size: var(--small);
@@ -61,6 +61,17 @@
 }
 .legend li[data-tone="4"] {
   --tone: var(--tone-4);
+}
+.source {
+  margin: 0 0 1rem;
+  color: var(--ink-soft);
+  font-size: var(--small);
+}
+.source a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  text-underline-offset: 0.2em;
 }
 .side h3 {
   margin: 1.8rem 0 0.6rem;

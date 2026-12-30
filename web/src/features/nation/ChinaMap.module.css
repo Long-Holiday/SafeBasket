@@ -1,5 +1,6 @@
 .map {
   position: relative;
+  container-type: inline-size;
   overflow: hidden;
 }
 .map > svg {
@@ -7,7 +8,9 @@
   width: 100%;
   height: 100%;
 }
-.map path {
+.cities path,
+.active,
+.arc {
   vector-effect: non-scaling-stroke;
 }
 .camera {
@@ -34,8 +37,22 @@
 .cities path[data-tone="4"] {
   fill: var(--tone-4);
 }
-.uncovered {
+.uncovered,
+.taiwan {
   fill: var(--line);
+}
+.taiwan,
+.cities path[data-code="460300"],
+.diaoyu,
+.sea {
+  stroke: var(--ink-soft);
+  stroke-width: 1;
+  stroke-linejoin: round;
+}
+.diaoyu {
+  fill: var(--ink);
+  stroke: var(--ink);
+  stroke-width: 2;
 }
 .borders {
   fill: none;
@@ -126,18 +143,40 @@
     0 0 3px var(--surface),
     0 0 5px var(--surface);
 }
+.islandNames,
 .inset {
   position: absolute;
+  font-size: clamp(16px, 5.8cqw, var(--small));
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.islandNames {
+  top: 56.5%;
+  left: 82%;
+  display: grid;
+  gap: 0.15em;
+  transform: translateY(-50%);
+}
+.inset {
   right: 0;
   bottom: 0;
-  width: 11% !important;
-  height: auto !important;
-  border: 1px solid var(--line-strong);
-  background: var(--surface);
-  transition: opacity 0.3s;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  width: 16%;
+  margin: 0;
 }
-.inset[data-hidden] {
-  opacity: 0;
+.inset svg {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--ink-soft);
+  background: var(--surface);
+}
+.inset figcaption {
+  min-width: 100%;
+  margin-top: 0.2em;
+  text-align: center;
 }
 @media (prefers-reduced-motion: reduce) {
   .camera,

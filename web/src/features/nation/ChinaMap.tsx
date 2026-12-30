@@ -9,6 +9,7 @@ import { type Curves, ranking, scoreOn, toneOf } from "./spread";
 
 const VIEW = atlas.view as unknown as Box;
 const [LEFT, TOP, WIDTH, HEIGHT] = VIEW;
+const [ISLAND_X, ISLAND_Y, ISLAND_WIDTH, ISLAND_HEIGHT] = atlas.islandView as unknown as Box;
 const REGION_ZOOM = 4.2;
 const WHOLE: Camera = { k: 1, tx: 0, ty: 0 };
 const OUTLINES = Object.entries(atlas.cities);
@@ -22,6 +23,12 @@ const Borders = memo(() => (
   <>
     <path className={styles.uncovered} d={atlas.uncovered} />
     <path className={styles.borders} d={atlas.borders} />
+    <path className={styles.taiwan} d={atlas.taiwan}>
+      <title>台湾省</title>
+    </path>
+    <path className={styles.diaoyu} d={atlas.diaoyu}>
+      <title>钓鱼岛及其附属岛屿</title>
+    </path>
     <path className={styles.sea} d={atlas.seaLines} />
   </>
 ));
@@ -81,6 +88,12 @@ export function ChinaMap({ curves, day, home, active, close, event, onHover, onP
     width,
     height,
     0.9 * rem,
+    close ? undefined : [
+      ((ISLAND_X - LEFT) / WIDTH) * width,
+      ((ISLAND_Y - TOP) / HEIGHT) * height,
+      (ISLAND_WIDTH / WIDTH) * width,
+      (ISLAND_HEIGHT / HEIGHT) * height,
+    ],
   );
   const codeAt = (pointer: PointerEvent | React.MouseEvent) =>
     (pointer.target as SVGElement).dataset.code ?? null;
@@ -90,7 +103,8 @@ export function ChinaMap({ curves, day, home, active, close, event, onHover, onP
       <svg
         viewBox={VIEW.join(" ")}
         role="img"
-        aria-label="全国 340 城风险地图，各城分数可在右侧排行和城市搜索中查看"
+        aria-label={close ? `${center.name}周边风险地图` : "全国 340 城风险地图，含台湾省、钓鱼岛及其附属岛屿"}
+        aria-description="各城分数可在排行和城市搜索中查看"
         onPointerMove={(pointer) => pointer.pointerType === "mouse" && onHover(codeAt(pointer))}
         onPointerLeave={() => onHover(null)}
         onClick={(pointer) => {
@@ -129,20 +143,29 @@ export function ChinaMap({ curves, day, home, active, close, event, onHover, onP
         </g>
       </svg>
       <div className={styles.overlay} aria-hidden="true">
-        {labels.map(({ adcode, text, left, top }) => (
+        {labels.map(({ adcode, text, left, top, shift }) => (
           <span
             key={adcode}
             data-home={adcode === home || undefined}
             data-origin={adcode === event?.origin_adcode || undefined}
             style={{ transform: `translate(${left}px, ${top}px)` }}
           >
-            <b>{text}</b>
+            <b style={{ left: shift }}>{text}</b>
           </span>
         ))}
       </div>
-      <svg className={styles.inset} data-hidden={close || undefined} viewBox={atlas.seaView.join(" ")} aria-hidden="true">
-        <use href="#china" />
-      </svg>
+      {!close && (
+        <div className={styles.islandNames} aria-hidden="true">
+          <span>钓鱼岛</span>
+          <span>台湾省</span>
+        </div>
+      )}
+      <figure className={styles.inset}>
+        <svg viewBox={atlas.seaView.join(" ")} role="img" aria-label="南海诸岛附图">
+          <use href="#china" />
+        </svg>
+        <figcaption>南海诸岛</figcaption>
+      </figure>
     </div>
   );
 }

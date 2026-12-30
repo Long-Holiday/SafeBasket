@@ -34,6 +34,34 @@ test("适老化硬约束：AAA 对比度、字号、点击区域、无横向滚�
   expect(offenders).toEqual([]);
 });
 
+test("全国图不遮挡台湾省和钓鱼岛，切换范围时右下角始终保留南海诸岛附图", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?city=350100");
+  await page.getByRole("heading", { name: "全国正在发生什么" }).scrollIntoViewIfNeeded();
+  const map = page.getByRole("img", { name: /风险地图/ });
+  const inset = page.getByRole("img", { name: "南海诸岛附图" });
+  await expect(page.getByRole("link", { name: "阿里云 DataV.GeoAtlas" })).toBeVisible();
+  await expect(page.getByText(/底图源自高德开放平台，官方注明仅供学习交流使用/)).toBeVisible();
+  await expect(inset.locator('use[href="#china"]')).toBeAttached();
+  const frame = await map.boundingBox();
+  const sea = await inset.boundingBox();
+  if (!frame || !sea) throw new Error("全国图或附图不可见");
+  expect(sea.x + sea.width).toBeCloseTo(frame.x + frame.width, 0);
+  expect(sea.y).toBeGreaterThan(frame.y + frame.height / 2);
+  expect(sea.y + sea.height).toBeLessThanOrEqual(frame.y + frame.height);
+  const home = await page.locator("[data-home] b").boundingBox();
+  for (const name of ["台湾省", "钓鱼岛"]) {
+    const island = await map.locator("path").filter({ hasText: name }).boundingBox();
+    if (!island || !home) throw new Error(`${name}或福州标签不可见`);
+    expect(island.x).toBeGreaterThan(home.x + home.width);
+    expect(island.x + island.width).toBeLessThan(sea.x);
+  }
+  for (const name of ["福州周边", "全国"]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    expect(await inset.evaluate((svg) => svg.checkVisibility({ opacityProperty: true }))).toBe(true);
+  }
+});
+
 test("全站只访问同源资源且不触发 CSP", async ({ page, baseURL }) => {
   const foreign: string[] = [];
   const errors: string[] = [];

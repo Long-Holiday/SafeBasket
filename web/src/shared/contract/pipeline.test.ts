@@ -28,5 +28,12 @@ it("地图与城市索引覆盖参考表全部城市", () => {
   const expected = reference.map((city) => city.adcode).sort();
   expect(CITIES.map((city) => city.adcode).sort()).toEqual(expected);
   expect(Object.keys(atlas.cities).sort()).toEqual(expected);
-  expect(atlas.seaLines.match(/M/g)).toHaveLength(10);
+});
+
+it("全国图保留 DataV.GeoAtlas 的台湾省、钓鱼岛及其附属岛屿、三沙市和海上界线", () => {
+  const rings = (path: string) => path.match(/M[^M]+z/g)?.length ?? 0;
+  expect(rings(atlas.taiwan)).toBeGreaterThanOrEqual(11);
+  expect(rings(atlas.diaoyu)).toBeGreaterThanOrEqual(3);
+  expect(rings(atlas.cities["460300"])).toBeGreaterThanOrEqual(112);
+  expect(rings(atlas.seaLines)).toBe(10);
 });

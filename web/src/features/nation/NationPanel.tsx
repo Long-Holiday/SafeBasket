@@ -124,6 +124,13 @@ function Nation({ home, onCity, timeline, events }: Props & { timeline: Timeline
             ))}
             <li>港澳台及省直管县暂无数据</li>
           </ul>
+          <p className={styles.source}>
+            行政区划边界：
+            <a href="https://datav.aliyun.com/portal/school/atlas/area_selector" target="_blank" rel="noreferrer">
+              阿里云 DataV.GeoAtlas
+            </a>
+            （2021 年 5 月版）。底图源自高德开放平台，官方注明仅供学习交流使用。
+          </p>
           <DayPlayer dates={timeline.dates} day={day} onDay={setDay} />
         </div>
 

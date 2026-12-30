@@ -22,16 +22,22 @@ export interface Label {
   top: number;
 }
 
-export function placeLabels(candidates: Label[], width: number, height: number, em: number): Label[] {
+export function placeLabels(candidates: Label[], width: number, height: number, em: number, islands?: Box) {
   const taken: [number, number, number, number][] = [];
-  return candidates.filter(({ text, left, top }) => {
+  return candidates.flatMap((label) => {
+    const { text, left, top } = label;
     const half = (text.length * em) / 2 + 4;
-    const box: [number, number, number, number] = [left - half, top - 0.4 * em, left + half, top + 1.7 * em];
+    const bottom = top + 1.7 * em;
+    const shift = islands && bottom >= islands[1] && top <= islands[1] + islands[3]
+      ? Math.min(0, islands[0] - left - half)
+      : 0;
+    const box: [number, number, number, number] = [left + shift - half, top - 0.4 * em, left + shift + half, bottom];
     const inside = box[0] >= 0 && box[2] <= width && box[1] >= 0 && box[3] <= height;
     const free = taken.every(
       ([l, t, r, b]) => box[2] < l || box[0] > r || box[3] < t || box[1] > b,
     );
-    if (inside && free) taken.push(box);
-    return inside && free;
+    if (!inside || !free) return [];
+    taken.push(box);
+    return [{ ...label, shift }];
   });
 }
