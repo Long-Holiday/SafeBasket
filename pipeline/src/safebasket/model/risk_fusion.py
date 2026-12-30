@@ -1,7 +1,7 @@
 import math
 from collections import defaultdict
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date
 
 import numpy as np
@@ -29,7 +29,7 @@ from safebasket.contracts.reference import NATION, City, Parameters, Storage
 
 from .distribution import ReleaseFlow, release_flows
 from .graph_diffusion import Network
-from .impulse_curve import Vector, impulse, unresolved_floor
+from .impulse_curve import EventSignal, Vector, event_signal, impulse
 
 EXPLANATION_SCORE_FLOOR = 5
 
@@ -38,13 +38,13 @@ EXPLANATION_SCORE_FLOOR = 5
 class Impact:
     event: ActiveEvent
     propagation: Propagation
-    physical: Vector
+    signal: EventSignal
+    inspection_today: float
     flow: ReleaseFlow | None = None
-    unresolved: Vector = field(default_factory=lambda: np.zeros(2 * TODAY + 1))
 
     @property
     def values(self) -> Vector:
-        return np.maximum(self.physical, self.unresolved)
+        return self.signal.values
 
     @property
     def released(self) -> ActiveEvent:
@@ -109,6 +109,8 @@ def explain(impact: Impact, day: int, share: int) -> Contribution:
         )
     elif route.control_date:
         reason += f"，{route.control_date} 查封或召回"
+    if impact.signal.unresolved[day] > impact.signal.physical[day]:
+        reason += "，主要为事件残余信号，不代表该批次仍在售"
     return Contribution(
         event_id=e.event_id,
         contribution_score=round(float(100 * impact.values[day])),
@@ -199,7 +201,7 @@ def series_for(
         and adcode is not None
         and today is not None
     ):
-        hazard_today = -math.fsum(math.log1p(-i.physical[TODAY]) for i in impacts)
+        hazard_today = -math.fsum(math.log1p(-i.inspection_today) for i in impacts)
         scaled_hazard_today = fitted.event_hazard_scale * hazard_today**fitted.event_hazard_power
         calibrated_fail_prob, baseline_fail_prob, fail_prob_ci90, risk_ratio = _calibrate_series(
             adcode, today, scaled_hazard_today, fitted
@@ -244,36 +246,39 @@ class Forecast:
             routes = [item.propagation for item in spread.values()]
             variances = [item.transit_variance for item in spread.values()]
             fitted = self.calibration.storages[storage] if self.calibration else None
-            values = impulse(
-                event,
-                storage,
-                routes,
-                self.network.params,
-                self.today,
-                transit_variances=variances,
-                shelf_scale=fitted.shelf_scale if fitted else 1.0,
-                seizure_scale=fitted.seizure_scale if fitted else 1.0,
-                media_elasticity=fitted.media_hazard_weight if fitted else None,
-            )
-            floors = unresolved_floor(
-                event,
-                storage,
-                routes,
-                self.network.params,
-                self.today,
-                transit_variances=variances,
-                seizure_scale=fitted.seizure_scale if fitted else 1.0,
-            )
-            for (code, item), row, floor in zip(spread.items(), values, floors, strict=True):
+            params = self.network.params
+            signal = event_signal(event, storage, routes, params, self.today, variances)
+            inspection = signal.physical[:, TODAY]
+            if fitted and (
+                fitted.shelf_scale != 1.0
+                or fitted.seizure_scale != 1.0
+                or fitted.media_hazard_weight != params.media_coverage.prior_elasticity
+            ):
+                inspection = impulse(
+                    event,
+                    storage,
+                    routes,
+                    params,
+                    self.today,
+                    variances,
+                    shelf_scale=fitted.shelf_scale,
+                    seizure_scale=fitted.seizure_scale,
+                    media_elasticity=fitted.media_hazard_weight,
+                    today_only=True,
+                )[:, 0]
+            for index, (code, item) in enumerate(spread.items()):
                 yield (
                     code,
                     storage,
                     Impact(
                         source,
                         item.propagation,
-                        row * flow.fraction,
+                        EventSignal(
+                            signal.physical[index] * flow.fraction,
+                            signal.unresolved[index] * flow.fraction,
+                        ),
+                        float(inspection[index] * flow.fraction),
                         flow,
-                        floor * flow.fraction,
                     ),
                 )
 

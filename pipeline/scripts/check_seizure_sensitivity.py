@@ -7,7 +7,7 @@ from benchmark_risk_model import load_real_dataset
 from safebasket.cli import ROOT, reference
 from safebasket.contracts.output import TODAY
 from safebasket.model.graph_diffusion import Network
-from safebasket.model.impulse_curve import impulse
+from safebasket.model.impulse_curve import event_signal
 
 
 def main() -> None:
@@ -41,8 +41,9 @@ def main() -> None:
             ),
         }
         for policy, scenario in scenarios.items():
-            signal = impulse(scenario, storage, routes, params, args.window_center, variances)
-            peaks = signal.max(axis=1)
+            signal = event_signal(scenario, storage, routes, params, args.window_center, variances)
+            values = signal.values
+            peaks = values.max(axis=1)
             print(
                 json.dumps(
                     {
@@ -56,7 +57,9 @@ def main() -> None:
                         "named_cities": {
                             cities[code].short: {
                                 "peak": round(float(peaks[i]), 5),
-                                "end": round(float(signal[i, -1]), 5),
+                                "end": round(float(values[i, -1]), 5),
+                                "physical_end": round(float(signal.physical[i, -1]), 5),
+                                "unresolved_end": round(float(signal.unresolved[i, -1]), 5),
                             }
                             for i, code in enumerate(paths)
                             if routes[i].relation != "inferred"

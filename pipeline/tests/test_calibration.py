@@ -9,12 +9,14 @@ from safebasket.cli import parser, run
 from safebasket.contracts.calibration import (
     BaselinePosterior,
     BetaCalibratorParams,
+    CalibrationArtifact,
     InspectionRecord,
     LogisticsFlowRecord,
     StorageCalibration,
 )
 from safebasket.contracts.event import ActiveEvent, Food, Report, Source
-from safebasket.contracts.output import CityRiskPayload, MetaPayload
+from safebasket.contracts.output import TODAY, CityRiskPayload, MetaPayload
+from safebasket.contracts.reference import STORAGES
 from safebasket.model.calibration import (
     _fit_weighted_eb,
     as_of_events,
@@ -27,8 +29,14 @@ from safebasket.model.calibration import (
 from safebasket.model.flow_kernel import fit_kernels, source_shares
 from safebasket.model.freight import FreightCosts
 from safebasket.model.graph_diffusion import Network
-from safebasket.model.impulse_curve import impulse
-from safebasket.model.risk_fusion import Impact, beta_calibrate, lookup_baseline, series_for
+from safebasket.model.impulse_curve import EventSignal, impulse
+from safebasket.model.risk_fusion import (
+    Forecast,
+    Impact,
+    beta_calibrate,
+    lookup_baseline,
+    series_for,
+)
 from safebasket.model.screening import screening_scores
 from safebasket.state.deduplicator import activate
 
@@ -69,8 +77,8 @@ def test_zero_calibration_coefficient_does_not_hide_reported_exposure(report, re
         national_rate=0.01, province_strength=50, city_strength=50, event_hazard_scale=0.0
     )
     traces = {}
-    signal, unresolved = 0.4, 0.7
-    impacts = [Impact(event, route, np.full(29, signal))]
+    signal, unresolved = 0.4, 0.3
+    impacts = [Impact(event, route, EventSignal(np.full(29, signal), np.zeros(29)), signal)]
     unsupported = series_for(impacts, "冻猪肉", {}, "140100", event.incident_date, fitted)
     assert unsupported.today_score == round(100 * signal)
     assert unsupported.calibrated_fail_prob is None
@@ -83,11 +91,55 @@ def test_zero_calibration_coefficient_does_not_hide_reported_exposure(report, re
 
     fitted.event_hazard_scale = 1.0
     physical = series_for(impacts, "冻猪肉", {}, "140100", event.incident_date, fitted)
-    impacts[0].unresolved = np.full(29, unresolved)
+    impacts[0].signal.unresolved.fill(unresolved)
     cautious = series_for(impacts, "冻猪肉", {}, "140100", event.incident_date, fitted)
     assert physical.today_score == unsupported.today_score
-    assert cautious.today_score == round(100 * unresolved)
+    assert cautious.today_score == round(100 * (signal + unresolved))
     assert cautious.calibrated_fail_prob == physical.calibrated_fail_prob
+
+
+def test_proxy_fits_change_inspection_probability_not_public_index(report, refs, now):
+    event = activate(report)
+    day = now.date() + timedelta(days=7)
+    origin = event.origin_location.adcode
+    fitted = StorageCalibration(
+        national_rate=0.01,
+        province_strength=50,
+        city_strength=50,
+        city_baselines={origin: BaselinePosterior(alpha=1, beta=99)},
+        shelf_scale=0.25,
+        seizure_scale=0.25,
+        media_hazard_weight=1.5,
+    )
+    artifact = CalibrationArtifact(
+        fitted_at=day,
+        data_source_note="test",
+        kernels=refs[1].kernels,
+        storages=dict.fromkeys(STORAGES, fitted),
+    )
+    plain = Forecast(*refs, day)
+    calibrated = Forecast(*refs, day, artifact)
+    for (_, first, _), (_, second, _) in zip(
+        plain.compute([event]), calibrated.compute([event]), strict=True
+    ):
+        assert first.keys() == second.keys()
+        for food, curve in first.items():
+            assert curve.scores == second[food].scores
+            assert curve.point_explanations == second[food].point_explanations
+    route = plain.network.spread(event, "frozen")[origin]
+    expected = impulse(
+        event,
+        "frozen",
+        [route],
+        refs[2],
+        day,
+        shelf_scale=0.25,
+        seizure_scale=0.25,
+        media_elasticity=1.5,
+    )[0, TODAY]
+    series = next(s for c, s, _ in calibrated.compute([event]) if c.adcode == origin)["冻猪肉"]
+    assert series.calibrated_fail_prob == pytest.approx(0.01 + 0.99 * expected)
+    assert expected != pytest.approx(impulse(event, "frozen", [route], refs[2], day)[0, TODAY])
 
 
 def test_inner_fold_cannot_inherit_unseen_province_or_city(refs):

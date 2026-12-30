@@ -3,6 +3,7 @@ from datetime import date, timedelta
 
 import numpy as np
 import pytest
+from scipy.special import gammainc
 
 from safebasket.contracts.calibration import InspectionRecord
 from safebasket.contracts.event import (
@@ -21,11 +22,12 @@ from safebasket.model.calibration import _prepare_terms, _raw_hazards_for_record
 from safebasket.model.graph_diffusion import Network
 from safebasket.model.impulse_curve import (
     effective_seizure_half_life,
+    event_signal,
+    event_strength,
     impulse,
     media_coverage_score,
     pre_exposure_window,
     renewal_psi_scalar,
-    unresolved_floor,
 )
 from safebasket.model.risk_fusion import EXPLANATION_SCORE_FLOOR, Forecast, fuse, percentages
 from safebasket.publish.emitter import band, reach_of
@@ -157,6 +159,45 @@ def test_any_food_is_forecast_through_its_storage_parameters(report, refs, now):
     origin = next(series for city, series, _ in results if city.adcode == "230100")
     assert origin.keys() == {food.name for food in report.foods}
     assert len({tuple(curve.scores) for curve in origin.values()}) == len(STORAGES)
+
+
+def test_residual_only_uses_exited_signal_and_control_cannot_raise_index(report, refs, now):
+    event = activate(report)
+    free = event.model_copy(update={"is_seized_or_recalled": False})
+    routes = Network(*refs).spread(event, "chilled")
+    local, named = routes["230100"], routes["140100"]
+    day = now.date()
+    params = refs[2].model_copy(update={"pre_exposure_gain": 0.0})
+    args = "chilled", [local, named], params, day
+    controlled = event_signal(event, *args)
+    untreated = event_signal(free, *args)
+    age = np.arange(-TODAY, TODAY + 1) + (day - event.incident_date).days
+    lag = params.supply_levels[event.supply_chain_level].dist_lag_days
+    arrived = event_strength(event, "chilled", params) * gammainc(2.5, 2.5 * age.clip(0) / lag)
+    rule = params.persistence
+    share = rule.severity_share[event.hazard_severity] * rule.level_share[event.supply_chain_level]
+    memory = share * np.exp2(-age.clip(0) / rule.half_life_days)
+    np.testing.assert_allclose(untreated.unresolved[0], (arrived - untreated.physical[0]) * memory)
+    for signal in (controlled, untreated):
+        assert not signal.values[:, age <= 0].any()
+        assert (signal.physical <= signal.values).all()
+        assert (signal.values[0] <= arrived + 1e-14).all()
+    np.testing.assert_array_equal(controlled.values[1], untreated.values[1])
+    after = age > (event.exposure_or_seizure_date - event.incident_date).days
+    np.testing.assert_array_equal(controlled.values[0, ~after], untreated.values[0, ~after])
+    assert (controlled.values[0, after] < untreated.values[0, after]).all()
+
+
+def test_renewal_matches_closed_form_with_exponential_shelf_life():
+    shape, mean, lifetime = 2.5, 1.5, 4.0
+    rate = shape / mean
+    adjusted = rate - 1.0 / lifetime
+    for age in (0.5, 2.0, 4.0, 8.0, 12.0, 20.0):
+        exact = (
+            (rate / adjusted) ** shape * math.exp(-age / lifetime) * gammainc(shape, adjusted * age)
+        )
+        computed = renewal_psi_scalar(age, mean, 0.0, 1, 1.0, lifetime)
+        assert computed == pytest.approx(exact, abs=5e-5)
 
 
 def test_renewal_convolution_broadens_with_transit_variance(report, refs, now):
@@ -314,14 +355,15 @@ def test_unresolved_severe_scandal_outranks_label_fraud_after_coverage_stops(ref
 
     route = [Network(*refs).spread(pork[0], "chilled")["230100"]]
     by_severity = [
-        unresolved_floor(
+        event_signal(
             pork[0].model_copy(update={"hazard_severity": s}), "chilled", route, params, today
-        )[0, TODAY:]
+        ).unresolved[0, TODAY:]
         for s in range(1, 6)
     ]
     assert not by_severity[0].any()
     assert all((a < b).all() for a, b in zip(by_severity, by_severity[1:], strict=False))
-    assert (np.diff(by_severity[3]) < 0).all()
+    assert (np.diff(series["猪肉"].scores[TODAY:]) <= 0).all()
+    assert "不代表该批次仍在售" in series["猪肉"].point_explanations[TODAY][0].reason
 
     bad = params.model_dump()
     bad["persistence"]["severity_share"][4] = 0.1
@@ -576,19 +618,6 @@ def test_pre_exposure_accumulation_invariants(report, refs, now):
     bad_pre["supply_levels"]["L4"]["pre_exposure_days"] = 1.0
     with pytest.raises(ValueError, match="pre_exposure_days"):
         Parameters.model_validate(bad_pre)
-
-    assert (
-        renewal_psi_scalar(
-            0.0, 1.5, 0.0, 1, 1.5, 11.0, pre_exposure_days=0.0, pre_exposure_gain=0.45
-        )
-        == 0.0
-    )
-    assert (
-        renewal_psi_scalar(
-            -1.0, 1.5, 0.0, 1, 1.5, 11.0, pre_exposure_days=0.0, pre_exposure_gain=0.45
-        )
-        == 0.0
-    )
 
     event = activate(report)
     local_route = [Network(cities, freight, params).spread(event, "frozen")["230100"]]
