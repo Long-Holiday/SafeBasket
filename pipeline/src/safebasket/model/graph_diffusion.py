@@ -29,7 +29,7 @@ class SpreadPath:
 
 
 def event_spill_scale(event: ActiveEvent, params: Parameters) -> float:
-    vs = volume_scale(event.involved_volume_kg, event.volume_tier)
+    vs = volume_scale(event.involved_volume_kg, event.volume_tier, event.supply_chain_level)
     vol_factor = (vs / 0.55) ** params.spill_volume_exp
     sev_factor = params.severity_spill_multiplier[event.hazard_severity]
     return float(min(1.45, max(0.75, vol_factor * sev_factor)))

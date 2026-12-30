@@ -54,7 +54,9 @@ def as_of_events(events: list[ActiveEvent], as_of: date) -> list[ActiveEvent]:
             seized = False
             seizure_date = None
             no_dist = False
-        weighted, scale = resonance_scale(sources, event.involved_volume_kg, event.volume_tier)
+        weighted, scale = resonance_scale(
+            sources, event.involved_volume_kg, event.volume_tier, event.supply_chain_level
+        )
         causal.append(
             event.model_copy(
                 update={

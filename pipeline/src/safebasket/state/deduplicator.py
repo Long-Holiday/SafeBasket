@@ -130,11 +130,13 @@ def activate(r: Report, previous: ActiveEvent | None = None) -> ActiveEvent:
         (x.involved_volume_kg for x in reports if x.involved_volume_kg is not None), default=None
     )
     tier = max((x.volume_tier for x in reports), key=lambda t: TIERS[t])
-    weighted, scale = resonance_scale(sources.values(), volume, tier)
     destinations = {
         d.adcode: d for x in reports for d in x.explicit_destinations if d.adcode != origin
     }
     level = max(x.supply_chain_level for x in reports)
+    if destinations and level == "L1":
+        level = "L2"
+    weighted, scale = resonance_scale(sources.values(), volume, tier, level)
     seizure = min(
         (
             x.exposure_or_seizure_date
@@ -164,7 +166,7 @@ def activate(r: Report, previous: ActiveEvent | None = None) -> ActiveEvent:
             "foods": [food for x in reports for food in x.foods],
             "subjects": list(dict.fromkeys(s for x in reports for s in x.subjects)),
             "hazard_severity": max(x.hazard_severity for x in reports),
-            "supply_chain_level": "L2" if destinations and level == "L1" else level,
+            "supply_chain_level": level,
         }
     )
 

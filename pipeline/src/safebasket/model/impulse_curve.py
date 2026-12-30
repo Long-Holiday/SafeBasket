@@ -65,7 +65,7 @@ def effective_seizure_half_life(
     params: Parameters,
     seizure_scale: float = 1.0,
 ) -> float:
-    vs = volume_scale(event.involved_volume_kg, event.volume_tier)
+    vs = volume_scale(event.involved_volume_kg, event.volume_tier, event.supply_chain_level)
     vol_mult = min(1.35, max(0.85, (vs / 0.55) ** params.seizure_volume_exp))
     base = params.storages[storage].seizure_half_life_days[event.supply_chain_level]
     return float(base * vol_mult * seizure_scale)
@@ -75,7 +75,7 @@ def pre_exposure_window(event: ActiveEvent, storage: Storage, params: Parameters
     base = params.supply_levels[event.supply_chain_level].pre_exposure_days
     if base <= 0.0:
         return 0.0
-    vs = volume_scale(event.involved_volume_kg, event.volume_tier)
+    vs = volume_scale(event.involved_volume_kg, event.volume_tier, event.supply_chain_level)
     vol_mult = min(1.5, max(0.75, (vs / 0.55) ** params.pre_exposure_volume_exp))
     lam = params.storages[storage].weibull_scale_lambda_days
     return float(min(10.0, 0.75 * lam, base * vol_mult))
@@ -85,7 +85,7 @@ def event_base_strength(event: ActiveEvent, storage: Storage, params: Parameters
     return (
         params.severity_base[event.hazard_severity]
         * params.storages[storage].hazard_align_multiplier
-        * volume_scale(event.involved_volume_kg, event.volume_tier)
+        * volume_scale(event.involved_volume_kg, event.volume_tier, event.supply_chain_level)
         * event.confidence
     )
 

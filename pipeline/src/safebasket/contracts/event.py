@@ -50,6 +50,12 @@ def clean_url(url: str) -> str:
 type Link = Annotated[str, AfterValidator(clean_url)]
 Tier = Literal["small_under_100kg", "medium_100kg_to_10t", "large_10t_to_100t", "massive_over_100t"]
 TIERS: dict[Tier, float] = dict(zip(get_args(Tier), (0.30, 0.55, 0.85, 1.15), strict=True))
+UNKNOWN_VOLUME_TIERS: dict[Level, Tier] = {
+    "L1": "small_under_100kg",
+    "L2": "medium_100kg_to_10t",
+    "L3": "large_10t_to_100t",
+    "L4": "large_10t_to_100t",
+}
 
 
 class Source(Contract):
@@ -194,14 +200,21 @@ def catalogue(incidents: Iterable[Incident]) -> dict[str, Storage]:
     return {food.name: food.storage for incident in incidents for food in incident.foods}
 
 
-def volume_scale(involved_volume_kg: float | None, volume_tier: Tier) -> float:
+def tier_scale(volume_tier: Tier, level: Level) -> float:
+    return max(TIERS[volume_tier], TIERS[UNKNOWN_VOLUME_TIERS[level]])
+
+
+def volume_scale(involved_volume_kg: float | None, volume_tier: Tier, level: Level) -> float:
     if involved_volume_kg is not None:
         return min(1.25, max(0.30, math.log10(involved_volume_kg + 10.0) / 5.0))
-    return TIERS[volume_tier]
+    return tier_scale(volume_tier, level)
 
 
 def resonance_scale(
-    media_sources: Iterable[Source], involved_volume_kg: float | None, volume_tier: Tier
+    media_sources: Iterable[Source],
+    involved_volume_kg: float | None,
+    volume_tier: Tier,
+    level: Level,
 ) -> tuple[float, float]:
     sources = {s.key: s for s in media_sources}
     weighted = round(sum({s.media: s.weight for s in sources.values()}.values()), 3)
@@ -211,5 +224,5 @@ def resonance_scale(
             0.7 * min(1.35, max(0.25, math.log10(involved_volume_kg + 10) / 5)) + 0.3 * resonance
         )
     else:
-        scale = 0.45 * TIERS[volume_tier] + 0.55 * resonance
+        scale = 0.45 * tier_scale(volume_tier, level) + 0.55 * resonance
     return weighted, scale

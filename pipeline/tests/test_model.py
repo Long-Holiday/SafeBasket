@@ -11,9 +11,17 @@ from safebasket.contracts.calibration import (
     InspectionRecord,
     StorageCalibration,
 )
-from safebasket.contracts.event import Food, Report, Source
+from safebasket.contracts.event import (
+    TIERS,
+    UNKNOWN_VOLUME_TIERS,
+    Food,
+    Report,
+    Source,
+    Tier,
+    volume_scale,
+)
 from safebasket.contracts.output import TODAY
-from safebasket.contracts.reference import STORAGES, Parameters
+from safebasket.contracts.reference import LEVELS, STORAGES, Parameters
 from safebasket.extract.evidence import confirmed_no_distribution
 from safebasket.model.calibration import _prepare_terms, _raw_hazards_for_records
 from safebasket.model.graph_diffusion import Network, bounded_routes
@@ -516,3 +524,12 @@ def test_pre_exposure_accumulation_invariants(report, refs, now):
     assert not zero_curve[:10].any()
     assert large_curve[9] > small_curve[9] > zero_curve[9] == 0.0
     assert large_curve.max() > zero_curve.max()
+
+
+def test_unknown_volume_follows_supply_level_but_reported_volume_wins():
+    small: Tier = "small_under_100kg"
+    unknown = [volume_scale(None, small, level) for level in LEVELS]
+    assert unknown == [TIERS[UNKNOWN_VOLUME_TIERS[level]] for level in LEVELS]
+    assert unknown == sorted(unknown) and unknown[0] < unknown[1] < unknown[2]
+    assert volume_scale(None, "massive_over_100t", "L1") == TIERS["massive_over_100t"]
+    assert len({volume_scale(50.0, small, level) for level in LEVELS}) == 1
