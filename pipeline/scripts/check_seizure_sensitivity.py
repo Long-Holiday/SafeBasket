@@ -27,14 +27,20 @@ def main() -> None:
         paths = network.spread_with_variance(event, storage)
         routes = [path.propagation for path in paths.values()]
         variances = [path.transit_variance for path in paths.values()]
-        for decay in (True, False):
-            scenario = (
-                event
-                if decay
-                else event.model_copy(
-                    update={"is_seized_or_recalled": False, "exposure_or_seizure_date": None}
-                )
-            )
+        scenarios = {
+            "city_evidence": event,
+            "uniform_decay": event.model_copy(
+                update={"explicit_destinations": [], "destination_control_sources": {}}
+            ),
+            "no_decay": event.model_copy(
+                update={
+                    "is_seized_or_recalled": False,
+                    "exposure_or_seizure_date": None,
+                    "destination_control_sources": {},
+                }
+            ),
+        }
+        for policy, scenario in scenarios.items():
             signal = impulse(scenario, storage, routes, params, args.window_center, variances)
             peaks = signal.max(axis=1)
             print(
@@ -42,7 +48,7 @@ def main() -> None:
                     {
                         "event_id": event.event_id,
                         "storage": storage,
-                        "control_decay": decay,
+                        "control_policy": policy,
                         "window_center": args.window_center.isoformat(),
                         "radius_days": TODAY,
                         "modeled_cities": len(paths),

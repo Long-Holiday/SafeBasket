@@ -7,14 +7,17 @@ from pydantic import TypeAdapter
 
 from safebasket.cli import parser, run
 from safebasket.contracts.calibration import (
+    BaselinePosterior,
     BetaCalibratorParams,
     InspectionRecord,
     LogisticsFlowRecord,
+    StorageCalibration,
 )
 from safebasket.contracts.event import ActiveEvent, Food, Report, Source
 from safebasket.contracts.output import CityRiskPayload, MetaPayload
 from safebasket.model.calibration import (
     _estimate_outbound,
+    _fit_weighted_eb,
     _prior_flow_matrix,
     _weighted_kl,
     as_of_events,
@@ -27,7 +30,7 @@ from safebasket.model.calibration import (
 )
 from safebasket.model.graph_diffusion import Network
 from safebasket.model.impulse_curve import impulse
-from safebasket.model.risk_fusion import beta_calibrate
+from safebasket.model.risk_fusion import Impact, beta_calibrate, lookup_baseline, series_for
 from safebasket.state.deduplicator import activate
 
 
@@ -58,6 +61,51 @@ def test_as_of_events_is_strictly_causal(report):
     )
     (censored,) = as_of_events([activate(nd_rep)], d0 + timedelta(days=2))
     assert not censored.is_seized_or_recalled and not censored.confirmed_no_distribution
+
+
+def test_zero_calibration_coefficient_does_not_hide_reported_exposure(report, refs):
+    event = activate(report)
+    route = Network(*refs).spread(event, "frozen")["140100"]
+    fitted = StorageCalibration(
+        national_rate=0.01, province_strength=50, city_strength=50, event_hazard_scale=0.0
+    )
+    traces = {}
+    impacts = [Impact(event, route, np.full(29, 0.4))]
+    unsupported = series_for(impacts, "冻猪肉", {}, "140100", event.incident_date, fitted)
+    assert unsupported.today_score == 40 and unsupported.calibrated_fail_prob is None
+    fitted.city_baselines["140100"] = BaselinePosterior(alpha=2, beta=98)
+    series = series_for(impacts, "冻猪肉", traces, "140100", event.incident_date, fitted)
+    assert series.calibrated_fail_prob == pytest.approx(0.02)
+    assert series.calibrated_fail_prob == pytest.approx(series.baseline_fail_prob)
+    assert series.today_score == 40 and event.event_id in traces
+    assert "缺少当地处置确认" in series.point_explanations[14][0].reason
+
+
+def test_inner_fold_cannot_inherit_unseen_province_or_city(refs):
+    cities, _, _ = refs
+    training = InspectionRecord(
+        inspection_date=date(2026, 4, 1),
+        adcode="230100",
+        storage="chilled",
+        sample_count=200,
+        fail_count=1,
+    )
+    future = training.model_copy(
+        update={"adcode": "140100", "inspection_date": date(2026, 5, 1), "fail_count": 190}
+    )
+    rate, province, city, provinces, posts = fit_empirical_bayes([training, future], cities)[
+        "chilled"
+    ]
+    full = StorageCalibration(
+        national_rate=rate,
+        province_strength=province,
+        city_strength=city,
+        province_baselines=provinces,
+        city_baselines=posts,
+    )
+    fold = _fit_weighted_eb([training], np.ones(1), full)
+    assert lookup_baseline(future.adcode, fold).mean == pytest.approx(1.5 / 201)
+    assert "14" not in fold.province_baselines and "140100" not in fold.city_baselines
 
 
 def test_murphy_decomposition_exact_identity_and_beta_monotonicity():

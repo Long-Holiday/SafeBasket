@@ -16,7 +16,7 @@ from pydantic import (
     model_validator,
 )
 
-from .reference import Contract, Level, Location, Storage, Text, Unit
+from .reference import Adcode, Contract, Level, Location, Storage, Text, Unit
 
 CST = timezone(timedelta(hours=8))
 MAX_TEXT_CHARS = 8000
@@ -190,7 +190,16 @@ class Rejected(Contract):
 class Report(Incident):
     media_sources: list[Source] = Field(min_length=1)
     confirmed_no_distribution: StrictBool = False
+    destination_control_sources: dict[Adcode, Link] = Field(default_factory=dict)
     batch_id: Text | None = None
+
+    def control_date(self, target: str | None) -> date | None:
+        if target != self.origin_location.adcode and any(
+            d.adcode == target for d in self.explicit_destinations
+        ):
+            url = self.destination_control_sources.get(target) if target else None
+            return next((s.published_at for s in self.media_sources if s.url == url), None)
+        return self.exposure_or_seizure_date if self.is_seized_or_recalled else None
 
     @model_validator(mode="after")
     def distribution_consistent(self) -> Self:
@@ -198,6 +207,14 @@ class Report(Incident):
             not self.is_seized_or_recalled or self.explicit_destinations
         ):
             raise ValueError("Non-distribution requires control without confirmed destinations")
+        destinations = {d.adcode for d in self.explicit_destinations} - {
+            self.origin_location.adcode
+        }
+        for code, url in self.destination_control_sources.items():
+            if code not in destinations or not any(
+                s.url == url and s.published_at >= self.incident_date for s in self.media_sources
+            ):
+                raise ValueError("Destination control requires a named city and dated source")
         return self
 
 

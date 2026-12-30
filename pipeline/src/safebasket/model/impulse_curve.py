@@ -267,8 +267,10 @@ def impulse(
         psi = 1.0 - (1.0 - p0) * np.exp(-pre_gain * math.log1p(w_pre) * pre_avg)
     else:
         psi = p0
-    if event.is_seized_or_recalled and event.exposure_or_seizure_date:
-        elapsed = np.maximum(0.0, offsets + (today - event.exposure_or_seizure_date).days)
+    if event.is_seized_or_recalled or event.destination_control_sources:
+        controls = [event.control_date(route.target_adcode) for route in routes]
+        ages = np.array([(today - d).days if d else -np.inf for d in controls])
+        elapsed = np.maximum(0.0, offsets + ages[:, None])
         floor = cfg.seizure_residual_floor[level]
         half_life = effective_seizure_half_life(event, storage, params, seizure_scale=seizure_scale)
         psi *= floor + (1.0 - floor) * np.exp2(-elapsed / half_life)

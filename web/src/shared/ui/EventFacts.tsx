@@ -5,7 +5,9 @@ import { monthDay } from "@/shared/lib/date";
 import styles from "./EventFacts.module.css";
 
 const seizure = ({ is_seized, seizure_date }: EventBrief) =>
-  is_seized ? `${seizure_date ? monthDay(seizure_date) : ""}已查封或召回` : "尚未见查封或召回报道";
+  is_seized
+    ? `${seizure_date ? monthDay(seizure_date) : ""}有查封或召回报道，不代表外销批次已全部追回`
+    : "尚未见查封或召回报道";
 
 export const EventFacts = ({ event, children }: { event: EventBrief; children?: ReactNode }) => (
   <>

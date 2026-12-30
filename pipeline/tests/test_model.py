@@ -23,7 +23,7 @@ from safebasket.contracts.event import (
 from safebasket.contracts.output import TODAY
 from safebasket.contracts.reference import LEVELS, STORAGES, Parameters
 from safebasket.extract.evidence import confirmed_no_distribution
-from safebasket.model.calibration import _prepare_terms, _raw_hazards_for_records
+from safebasket.model.calibration import _prepare_terms, _raw_hazards_for_records, as_of_events
 from safebasket.model.graph_diffusion import Network, bounded_routes
 from safebasket.model.impulse_curve import (
     effective_seizure_half_life,
@@ -70,13 +70,52 @@ def test_space_time_and_seizure_invariants(report, refs, now):
     assert frozen[1].argmax() > frozen[0].argmax()
     assert frozen[1, -1] > fresh[1, -1]
     np.testing.assert_array_equal(frozen[:, :12], unseized[:, :12])
-    assert np.all(frozen[:, 12:] < unseized[:, 12:])
+    assert np.all(frozen[0, 12:] < unseized[0, 12:])
+    np.testing.assert_array_equal(frozen[1], unseized[1])
     floor = refs[2].storages["frozen"].seizure_residual_floor["L3"]
     half_life = effective_seizure_half_life(event, "frozen", refs[2])
     expected_ratio = floor + (1.0 - floor) * (2.0 ** (-5.0 / half_life))
-    np.testing.assert_allclose(frozen[:, 16] / unseized[:, 16], expected_ratio)
+    np.testing.assert_allclose(frozen[0, 16] / unseized[0, 16], expected_ratio)
     event.supply_chain_level = "L1"
     assert list(network.spread(event, "frozen")) == ["230100"]
+
+
+def test_destination_control_is_sourced_dated_and_city_specific(report, refs, now):
+    day = now.date()
+    early = activate(report)
+    source = Source(
+        media="市监局", url="https://example.org/recall", published_at=day + timedelta(days=1)
+    )
+    data = report.model_dump()
+    data["destination_control_sources"] = {"140100": source.url}
+    with pytest.raises(ValueError, match="dated source"):
+        Report.model_validate(data)
+    data["media_sources"] = [source]
+    event = activate(Report.model_validate(data), early)
+    assert as_of_events([event], day)[0].control_date("140100") is None
+    assert event.control_date("140100") == source.published_at
+    assert event.control_date("220100") is None
+    net = Network(*refs)
+    routes = [net.spread(event, "frozen")[code] for code in ("140100", "220100")]
+    prior = impulse(
+        event.model_copy(update={"destination_control_sources": {}}), "frozen", routes, refs[2], day
+    )
+    updated = impulse(event, "frozen", routes, refs[2], day)
+    np.testing.assert_allclose(updated[1], prior[1])
+    np.testing.assert_allclose(updated[0, : TODAY + 2], prior[0, : TODAY + 2])
+    assert updated[0, TODAY + 2] < prior[0, TODAY + 2]
+    records = [
+        InspectionRecord(
+            inspection_date=day + timedelta(days=2),
+            adcode=code,
+            storage="frozen",
+            sample_count=1,
+            fail_count=0,
+        )
+        for code in ("140100", "220100")
+    ]
+    terms = _prepare_terms(records, "frozen", [event], net, refs[2])
+    assert [row[0].seizure_elapsed for row in terms] == [1.0, None]
 
 
 def test_noisy_or_numerical_stability_and_attribution():

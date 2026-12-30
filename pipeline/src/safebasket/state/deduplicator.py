@@ -143,6 +143,12 @@ def activate(r: Report, previous: ActiveEvent | None = None) -> ActiveEvent:
     destinations = {
         d.adcode: d for x in reports for d in x.explicit_destinations if d.adcode != origin
     }
+    published = {s.url: s.published_at for s in sources.values()}
+    controls: dict[str, str] = {}
+    for report in reports:
+        for code, url in report.destination_control_sources.items():
+            if code not in controls or published[url] < published[controls[code]]:
+                controls[code] = url
     level = max(x.supply_chain_level for x in reports)
     if destinations and level == "L1":
         level = "L2"
@@ -173,6 +179,7 @@ def activate(r: Report, previous: ActiveEvent | None = None) -> ActiveEvent:
             "confirmed_no_distribution": all(x.confirmed_no_distribution for x in reports),
             "batch_id": r.batch_id or (previous.batch_id if previous else None),
             "explicit_destinations": [destinations[k] for k in sorted(destinations)],
+            "destination_control_sources": controls,
             "foods": [food for x in reports for food in x.foods],
             "subjects": list(dict.fromkeys(s for x in reports for s in x.subjects)),
             "hazard_severity": max(x.hazard_severity for x in reports),

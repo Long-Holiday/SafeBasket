@@ -379,6 +379,7 @@ class Network:
             route_nodes[target] = route.nodes
             result[target] = SpreadPath(
                 propagation=Propagation(
+                    target_adcode=target,
                     relation="explicit_destination" if target in explicit else "inferred",
                     path_cities=[self.cities[n].short for n in route.nodes],
                     estimated_transit_days=mean_days,

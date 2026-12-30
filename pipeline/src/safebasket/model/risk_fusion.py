@@ -74,8 +74,11 @@ def explain(impact: Impact, day: int, share: int) -> Contribution:
     reason = f"{e.origin_location.city} {e.supply_chain_level}，{relation}"
     if route.estimated_transit_days:
         reason += f"，估算运输 {route.estimated_transit_days:.1f} 天"
-    if e.is_seized_or_recalled:
-        reason += f"，{e.exposure_or_seizure_date} 查封或召回"
+    control = e.control_date(route.target_adcode)
+    if route.relation == "explicit_destination":
+        reason += f"，{control} 报道当地处置" if control else "，缺少当地处置确认"
+    elif control:
+        reason += f"，{control} 查封或召回"
     return Contribution(
         event_id=e.event_id,
         contribution_score=round(float(100 * impact.values[day])),
@@ -138,14 +141,6 @@ def series_for(
 ) -> Series:
     values = np.asarray([i.values for i in impacts], dtype=np.float64).reshape(-1, 29)
     raw, shares = fuse(values)
-    scaled_hazard_today = 0.0
-    if fitted is not None:
-        h_ev = -np.log1p(-values).sum(axis=0)
-        h_scaled = fitted.event_hazard_scale * np.power(
-            np.maximum(0.0, h_ev), fitted.event_hazard_power
-        )
-        raw = -100 * np.expm1(-h_scaled)
-        scaled_hazard_today = float(h_scaled[TODAY])
     scores = [round(float(x)) for x in raw]
     points: dict[int, list[Contribution]] = {}
     for i, score in enumerate(scores):
@@ -168,7 +163,14 @@ def series_for(
     baseline_fail_prob: float | None = None
     fail_prob_ci90: tuple[float, float] | None = None
     risk_ratio: float | None = None
-    if fitted is not None and adcode is not None and today is not None:
+    if (
+        fitted is not None
+        and (fitted.city_baselines or fitted.province_baselines)
+        and adcode is not None
+        and today is not None
+    ):
+        hazard_today = float(-np.log1p(-values[:, TODAY]).sum())
+        scaled_hazard_today = fitted.event_hazard_scale * hazard_today**fitted.event_hazard_power
         calibrated_fail_prob, baseline_fail_prob, fail_prob_ci90, risk_ratio = _calibrate_series(
             adcode, today, scaled_hazard_today, fitted
         )

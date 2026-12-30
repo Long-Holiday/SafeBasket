@@ -61,6 +61,11 @@ def as_of_events(events: list[ActiveEvent], as_of: date) -> list[ActiveEvent]:
             event.model_copy(
                 update={
                     "media_sources": sources,
+                    "destination_control_sources": {
+                        code: url
+                        for code, url in event.destination_control_sources.items()
+                        if any(s.url == url for s in sources)
+                    },
                     "weighted_score": weighted,
                     "scale": scale,
                     "is_seized_or_recalled": seized,
@@ -720,8 +725,9 @@ def _prepare_terms(
             if age <= -w_pre:
                 continue
             elapsed: float | None = None
-            if event.is_seized_or_recalled and event.exposure_or_seizure_date is not None:
-                elapsed = float(max(0, (rec.inspection_date - event.exposure_or_seizure_date).days))
+            control = event.control_date(rec.adcode)
+            if control is not None:
+                elapsed = float(max(0, (rec.inspection_date - control).days))
             rec_terms.append(
                 _EventTerm(
                     age=age,
@@ -878,17 +884,13 @@ def _fit_weighted_eb(
         fallback_prov_strength=fallback.province_strength,
         fallback_city_strength=fallback.city_strength,
     )
-    merged_prov = dict(fallback.province_baselines)
-    merged_prov.update(p_posts)
-    merged_city = dict(fallback.city_baselines)
-    merged_city.update(c_posts)
     return fallback.model_copy(
         update={
             "national_rate": p_nat,
             "province_strength": k_nat,
             "city_strength": k_prov,
-            "province_baselines": merged_prov,
-            "city_baselines": merged_city,
+            "province_baselines": p_posts,
+            "city_baselines": c_posts,
         }
     )
 
@@ -1283,36 +1285,33 @@ def _fit_single_storage(
             )
         )
         if len(unique_dates) >= 9 and total_fails >= 25.0 and h_scale > 1e-5:
-            oof_raw_probs = np.zeros(len(recs), dtype=np.float64)
-            full_psi = psi_cache[shelf_scale, seizure_scale]
-            date_blocks = [set(arr) for arr in np.array_split(np.array(unique_dates), 3)]
-            for holdout_dates in date_blocks:
-                val_idx = [i for i, r in enumerate(recs) if r.inspection_date in holdout_dates]
-                tr_idx = [i for i, r in enumerate(recs) if r.inspection_date not in holdout_dates]
-                if not val_idx or not tr_idx:
-                    continue
+            oof_raw_probs = np.full(len(recs), np.nan)
+            for block in np.array_split(np.array(unique_dates), 4)[1:]:
+                val_idx = [
+                    i for i, r in enumerate(recs) if block[0] <= r.inspection_date <= block[-1]
+                ]
+                tr_idx = [i for i, r in enumerate(recs) if r.inspection_date < block[0]]
                 tr_recs = [recs[i] for i in tr_idx]
                 tr_terms = [terms_by_rec[i] for i in tr_idx]
-                tr_psi_cache: dict[tuple[float, float], list[_PsiRec]] = {
-                    (shelf_scale, seizure_scale): [full_psi[i] for i in tr_idx]
-                }
-                tr_weights = weights[tr_idx]
+                tr_last = max(r.inspection_date for r in tr_recs)
+                tr_half_life = _select_recency_half_life(tr_recs, base_fit)
+                tr_weights = _recency_weights(tr_recs, tr_last, tr_half_life)
                 tr_base = _fit_weighted_eb(tr_recs, tr_weights, base_fit)
                 val_recs = [recs[i] for i in val_idx]
-                val_psi = [full_psi[i] for i in val_idx]
-                tr_eb, tr_hs, tr_hp, tr_mw, _, _, tr_s1, tr_c1, _ = _em_fit_storage(
+                tr_eb, tr_hs, tr_hp, tr_mw, tr_shelf, tr_seizure, tr_s1, tr_c1, _ = _em_fit_storage(
                     tr_recs,
                     samples[tr_idx],
                     fails[tr_idx],
                     tr_weights,
                     tr_base,
                     tr_terms,
-                    tr_psi_cache,
+                    {},
                     prior_media,
                     iterations=3,
-                    fixed_scales=(shelf_scale, seizure_scale),
-                    fit_seasonal=fit_seasonal,
+                    fit_seasonal=(tr_last - unique_dates[0]).days >= 240
+                    and float(fails[tr_idx].sum()) >= 30,
                 )
+                val_psi = _psi_for_records([terms_by_rec[i] for i in val_idx], tr_shelf, tr_seizure)
                 val_base = np.array(
                     [lookup_baseline(r.adcode, tr_eb).mean for r in val_recs], dtype=np.float64
                 )
@@ -1320,7 +1319,12 @@ def _fit_single_storage(
                 oof_raw_probs[val_idx] = _storage_raw_probs(
                     val_recs, val_base, val_h, tr_hs, tr_hp, tr_s1, tr_c1
                 )
-            beta_map = fit_beta_calibration(oof_raw_probs, samples, fails)
+            held_out = np.isfinite(oof_raw_probs)
+            beta_map = (
+                fit_beta_calibration(oof_raw_probs[held_out], samples[held_out], fails[held_out])
+                if fails[held_out].sum() >= 25
+                else BetaCalibratorParams()
+            )
         else:
             beta_map = BetaCalibratorParams()
     else:

@@ -47,6 +47,7 @@ type TransitDays = Annotated[
 
 
 class Propagation(Contract):
+    target_adcode: Adcode | None = Field(default=None, exclude=True)
     relation: Relation
     path_cities: list[Text] = Field(min_length=1)
     estimated_transit_days: TransitDays
