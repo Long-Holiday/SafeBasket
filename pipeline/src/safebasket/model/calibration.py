@@ -25,7 +25,15 @@ from safebasket.contracts.event import ActiveEvent, resonance_scale
 from safebasket.contracts.reference import STORAGES, Adcode, City, Edge, Parameters, Storage
 
 from .graph_diffusion import Network
-from .impulse_curve import event_base_strength, media_log_signal, renewal_psi_scalar, soft_cap
+from .impulse_curve import (
+    SOFT_CAP_CEILING,
+    effective_seizure_half_life,
+    event_base_strength,
+    media_log_signal,
+    pre_exposure_window,
+    renewal_psi_batch,
+    soft_cap,
+)
 from .risk_fusion import beta_calibrate, lookup_baseline, seasonal_factor
 
 type Vector = NDArray[np.float64]
@@ -622,6 +630,8 @@ class _EventTerm:
     seizure_half_life: float
     vol_base_strength: float
     media_signal: float
+    pre_exposure_days: float
+    pre_exposure_gain: float
 
 
 def _prepare_terms(
@@ -661,8 +671,9 @@ def _prepare_terms(
                 continue
             weight, dt, var_path, hops = hit
             level = event.supply_chain_level
+            w_pre = pre_exposure_window(event, storage, params)
             age = float((rec.inspection_date - event.incident_date).days)
-            if age <= 0.0:
+            if age <= -w_pre:
                 continue
             elapsed: float | None = None
             if event.is_seized_or_recalled and event.exposure_or_seizure_date is not None:
@@ -679,9 +690,11 @@ def _prepare_terms(
                     lam_base=cfg.weibull_scale_lambda_days,
                     seizure_elapsed=elapsed,
                     seizure_floor=cfg.seizure_residual_floor[level],
-                    seizure_half_life=cfg.seizure_half_life_days[level],
+                    seizure_half_life=effective_seizure_half_life(event, storage, params),
                     vol_base_strength=event_base_strength(event, storage, params),
                     media_signal=media_log_signal(event.media_sources, params.media_coverage),
+                    pre_exposure_days=w_pre,
+                    pre_exposure_gain=params.pre_exposure_gain,
                 )
             )
         terms_by_rec.append(rec_terms)
@@ -696,21 +709,34 @@ def _psi_for_records(
     shelf_scale: float,
     seizure_scale: float,
 ) -> list[_PsiRec]:
+    flat = [t for terms in terms_by_rec for t in terms]
+    if not flat:
+        return [[] for _ in terms_by_rec]
+    psis = renewal_psi_batch(
+        age=np.array([t.age for t in flat], dtype=np.float64),
+        mean=np.array([t.dt + t.dist_lag for t in flat], dtype=np.float64),
+        var_path=np.array([t.var_path for t in flat], dtype=np.float64),
+        hops=np.array([t.hops for t in flat], dtype=np.float64),
+        beta=np.array([t.beta for t in flat], dtype=np.float64),
+        lam=np.array([t.lam_base * shelf_scale for t in flat], dtype=np.float64),
+        pre_exposure_days=np.array([t.pre_exposure_days for t in flat], dtype=np.float64),
+        pre_exposure_gain=np.array([t.pre_exposure_gain for t in flat], dtype=np.float64),
+        seizure_elapsed=np.array(
+            [-1.0 if t.seizure_elapsed is None else t.seizure_elapsed for t in flat],
+            dtype=np.float64,
+        ),
+        seizure_floor=np.array([t.seizure_floor for t in flat], dtype=np.float64),
+        seizure_half_life=np.array(
+            [t.seizure_half_life * seizure_scale for t in flat], dtype=np.float64
+        ),
+    )
     result: list[_PsiRec] = []
+    pos = 0
     for terms in terms_by_rec:
         rec_psi: _PsiRec = []
         for t in terms:
-            psi = renewal_psi_scalar(
-                age=t.age,
-                mean=t.dt + t.dist_lag,
-                var_path=t.var_path,
-                hops=t.hops,
-                beta=t.beta,
-                lam=t.lam_base * shelf_scale,
-                seizure_elapsed=t.seizure_elapsed,
-                seizure_floor=t.seizure_floor,
-                seizure_half_life=t.seizure_half_life * seizure_scale,
-            )
+            psi = float(psis[pos])
+            pos += 1
             if psi > 0.0:
                 rec_psi.append((t.vol_base_strength, t.media_signal, t.weight * psi))
         result.append(rec_psi)
@@ -724,8 +750,8 @@ def _hazards_from_psi(psi_by_rec: list[_PsiRec], media_weight: float) -> Vector:
             continue
         h_sum = 0.0
         for vol_base, media_sig, w_psi in items:
-            strength = soft_cap(vol_base * math.exp(media_weight * media_sig), ceiling=0.96)
-            p_ev = min(0.96, max(0.0, strength * w_psi))
+            strength = soft_cap(vol_base * math.exp(media_weight * media_sig))
+            p_ev = min(SOFT_CAP_CEILING, max(0.0, strength * w_psi))
             h_sum += -math.log1p(-p_ev)
         out[i] = h_sum
     return out
@@ -936,15 +962,14 @@ def _em_fit_storage(
     if (init_sh, init_sz) not in psi_cache:
         psi_cache[init_sh, init_sz] = _psi_for_records(terms_by_rec, init_sh, init_sz)
     h_init = _hazards_from_psi(psi_cache[init_sh, init_sz], prior_media)
-    quiet_mask = h_init < 1e-4
-    quiet_n = float(samples[quiet_mask].sum())
-    if quiet_n >= max(200.0, 0.20 * total_n):
-        q_idx = np.flatnonzero(quiet_mask)
-        cur_eb = _refit_eb_overlay(
-            [recs[int(i)] for i in q_idx], samples[quiet_mask], fails[quiet_mask], base_fit
-        )
-    else:
-        cur_eb = base_fit
+    q_mask = h_init < 1e-4
+    if float(samples[q_mask].sum()) < max(200.0, 0.20 * total_n):
+        thresh = float(np.quantile(h_init, 0.25))
+        q_mask = h_init <= max(thresh, 1e-4)
+    p_quiet = float(np.clip((fails[q_mask].sum() + 0.5) / (samples[q_mask].sum() + 1.0), 1e-4, 0.5))
+    cur_eb = base_fit.model_copy(
+        update={"national_rate": p_quiet, "province_baselines": {}, "city_baselines": {}}
+    )
 
     shelf_scale, seizure_scale = init_sh, init_sz
     h_scale, h_power, media_w, sin1, cos1 = 1.0, 1.0, prior_media, 0.0, 0.0
@@ -971,8 +996,9 @@ def _em_fit_storage(
             [seasonal_factor(r.inspection_date, harmonic) for r in recs], dtype=np.float64
         )
         base_adj = np.clip(base_means * s_fac, 1e-6, 0.99)
-        p_total = _storage_raw_probs(recs, base_means, h_cur, h_scale, h_power, sin1, cos1)
-        k0 = np.clip(fails * (base_adj / np.maximum(p_total, 1e-9)), 0.0, samples)
+        h0 = -np.log1p(-base_adj)
+        h_ev = h_scale * np.power(np.maximum(0.0, h_cur), h_power)
+        k0 = np.clip(fails * (h0 / np.maximum(h0 + h_ev, 1e-9)), 0.0, samples)
         cur_eb = _refit_eb_overlay(recs, samples, k0, base_fit)
     return cur_eb, h_scale, h_power, media_w, shelf_scale, seizure_scale, sin1, cos1, h_cur
 

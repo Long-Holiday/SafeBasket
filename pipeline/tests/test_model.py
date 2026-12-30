@@ -1,4 +1,5 @@
-from datetime import timedelta
+import math
+from datetime import date, timedelta
 
 import networkx as nx
 import numpy as np
@@ -7,14 +8,24 @@ import pytest
 from safebasket.contracts.calibration import (
     CalibrationArtifact,
     EdgeCalibration,
+    InspectionRecord,
     StorageCalibration,
 )
-from safebasket.contracts.event import Food, Source
+from safebasket.contracts.event import Food, Report, Source
+from safebasket.contracts.output import TODAY
 from safebasket.contracts.reference import STORAGES, Parameters
 from safebasket.extract.evidence import confirmed_no_distribution
+from safebasket.model.calibration import _prepare_terms, _raw_hazards_for_records
 from safebasket.model.graph_diffusion import Network, bounded_routes
-from safebasket.model.impulse_curve import impulse, media_coverage_score
+from safebasket.model.impulse_curve import (
+    effective_seizure_half_life,
+    impulse,
+    media_coverage_score,
+    pre_exposure_window,
+    renewal_psi_scalar,
+)
 from safebasket.model.risk_fusion import Forecast, fuse, percentages
+from safebasket.publish.emitter import reach_of
 from safebasket.state.deduplicator import activate, aggregate
 
 
@@ -44,12 +55,18 @@ def test_space_time_and_seizure_invariants(report, refs, now):
     frozen = curve(event, "frozen")
     fresh = curve(event, "chilled")
     unseized = curve(event.model_copy(update={"is_seized_or_recalled": False}), "frozen")
-    assert not frozen[:, :10].any()
+    w_pre = pre_exposure_window(event, "frozen", refs[2])
+    zero_before = 9 - math.ceil(w_pre) + 1
+    assert not frozen[:, :zero_before].any()
+    assert frozen[0, 9] > frozen[0, 6] > 0
     assert frozen[1].argmax() > frozen[0].argmax()
     assert frozen[1, -1] > fresh[1, -1]
     np.testing.assert_array_equal(frozen[:, :12], unseized[:, :12])
     assert np.all(frozen[:, 12:] < unseized[:, 12:])
-    np.testing.assert_allclose(frozen[:, 16] / unseized[:, 16], 0.56)
+    floor = refs[2].storages["frozen"].seizure_residual_floor["L3"]
+    half_life = effective_seizure_half_life(event, "frozen", refs[2])
+    expected_ratio = floor + (1.0 - floor) * (2.0 ** (-5.0 / half_life))
+    np.testing.assert_allclose(frozen[:, 16] / unseized[:, 16], expected_ratio)
     event.supply_chain_level = "L1"
     assert list(network.spread(event, "frozen")) == ["230100"]
 
@@ -247,3 +264,255 @@ def test_media_coverage_scale_monotonic_and_resists_single_source_spam(report, r
         return float(impulse(activate(rep), "frozen", local, params, now.date())[0].max())
 
     assert peak(single_self) < peak(spam_self) < peak(distinct_plain) < peak(sustained_central)
+
+
+def test_severe_massive_l3_pork_reaches_high_risk_and_radiates(refs):
+    cities, edges, params = refs
+    inc = date(2026, 12, 11)
+    rep = Report(
+        title_concise="哈尔滨巴彦县病猪屠宰流入市场",
+        incident_date=inc,
+        exposure_or_seizure_date=date(2026, 12, 12),
+        is_seized_or_recalled=True,
+        foods=[Food(name="猪肉", mention="猪胴体", storage="chilled")],
+        hazard_type="pathogen_and_spoilage",
+        hazard_severity=4,
+        supply_chain_level="L3",
+        origin_location=cities["230100"].location(),
+        explicit_destinations=[],
+        involved_volume_kg=917400.0,
+        volume_tier="massive_over_100t",
+        plain_summary_for_elderly="测试大宗病猪肉事件。",
+        confidence=0.9,
+        media_sources=[
+            Source(media=m, url=f"https://example.org/hb/{i}", published_at=inc + timedelta(days=i))
+            for i, m in enumerate(("解放网", "搜狐", "新唐人", "香港01", "联合早报"))
+        ],
+    )
+    event = activate(rep)
+    by_code = {
+        city.adcode: series["猪肉"]
+        for city, series, _ in Forecast(cities, edges, params, date(2026, 12, 25)).compute([event])
+        if "猪肉" in series
+    }
+    assert max(by_code["230100"].scores) >= 60
+    assert by_code["230100"].scores[19] >= 3
+    for neighbor in ("231200", "230600", "220100"):
+        assert max(by_code[neighbor].scores) >= 10
+
+
+def test_secondary_redistribution_and_no_backtracking(report, refs):
+    cities, edges, params = refs
+    net = Network(cities, edges, params)
+    event = activate(report)
+    spread = net.spread(event, "frozen")
+    taiyuan = spread["140100"]
+    sec_neighbors = net.multipath("140100", "frozen", "L2")
+    via_taiyuan = [
+        spread[code]
+        for code in sec_neighbors
+        if code in spread and "太原" in spread[code].path_cities and code != "140100"
+    ]
+    assert via_taiyuan
+    for prop in via_taiyuan:
+        assert prop.relation == "inferred"
+        assert len(prop.path_cities) == len(set(prop.path_cities))
+        assert prop.estimated_transit_days > taiyuan.estimated_transit_days
+
+    l2_event = event.model_copy(update={"supply_chain_level": "L2"})
+    l2_spread = net.spread(l2_event, "frozen")
+    direct_l2 = set(net.multipath("230100", "frozen", "L2"))
+    explicit_codes = {d.adcode for d in event.explicit_destinations}
+    for code in l2_spread:
+        assert code == "230100" or code in explicit_codes or code in direct_l2
+
+    l1_event = event.model_copy(update={"supply_chain_level": "L1"})
+    assert list(net.spread(l1_event, "frozen")) == ["230100"]
+
+
+def test_scale_severity_monotonicity_and_minor_l2_bounded(report, refs):
+    cities, edges, params = refs
+    bad_spill = params.model_dump()
+    bad_spill["severity_spill_multiplier"][4] = 0.90
+    with pytest.raises(ValueError, match="severity_spill_multiplier"):
+        Parameters.model_validate(bad_spill)
+
+    net = Network(cities, edges, params)
+    base_ev = activate(
+        report.model_copy(
+            update={
+                "explicit_destinations": [],
+                "hazard_severity": 3,
+                "involved_volume_kg": 50.0,
+                "volume_tier": "small_under_100kg",
+            }
+        )
+    )
+    high_vol = base_ev.model_copy(
+        update={"involved_volume_kg": 900_000.0, "volume_tier": "massive_over_100t"}
+    )
+    high_sev = base_ev.model_copy(update={"hazard_severity": 5})
+    sp_base = net.spread(base_ev, "chilled")
+    sp_vol = net.spread(high_vol, "chilled")
+    sp_sev = net.spread(high_sev, "chilled")
+    assert sp_vol["231200"].transfer_weight > sp_base["231200"].transfer_weight
+    assert sp_sev["231200"].transfer_weight > sp_base["231200"].transfer_weight
+    assert effective_seizure_half_life(high_vol, "chilled", params) > effective_seizure_half_life(
+        base_ev, "chilled", params
+    )
+
+    minor_l2 = activate(
+        Report(
+            title_concise="临沂抽检不合格",
+            incident_date=date(2026, 12, 17),
+            exposure_or_seizure_date=None,
+            is_seized_or_recalled=False,
+            foods=[Food(name="杂粮煎饼", mention="煎饼", storage="ambient")],
+            hazard_type="residue",
+            hazard_severity=3,
+            supply_chain_level="L2",
+            origin_location=cities["371300"].location(),
+            explicit_destinations=[],
+            involved_volume_kg=None,
+            volume_tier="small_under_100kg",
+            plain_summary_for_elderly="测试小规模 L2 事件。",
+            confidence=0.95,
+            media_sources=[
+                Source(
+                    media="凤凰网",
+                    url="https://example.org/minor-l2",
+                    published_at=date(2026, 12, 23),
+                )
+            ],
+        )
+    )
+    for city, series, _ in Forecast(cities, edges, params, date(2026, 12, 30)).compute([minor_l2]):
+        if city.adcode != "371300" and "杂粮煎饼" in series:
+            assert max(series["杂粮煎饼"].scores) < 10
+
+
+def test_attribution_floor_and_calibration_parity(report, refs):
+    cities, edges, params = refs
+    inc = date(2026, 12, 11)
+    event = activate(
+        report.model_copy(
+            update={
+                "incident_date": inc,
+                "exposure_or_seizure_date": date(2026, 12, 12),
+                "is_seized_or_recalled": True,
+                "foods": [Food(name="猪肉", mention="猪肉", storage="chilled")],
+                "explicit_destinations": [],
+                "involved_volume_kg": 917400.0,
+                "volume_tier": "massive_over_100t",
+                "media_sources": [
+                    Source(
+                        media=m,
+                        url=f"https://example.org/par/{i}",
+                        published_at=inc + timedelta(days=i),
+                    )
+                    for i, m in enumerate(("解放网", "搜狐", "新唐人", "香港01", "联合早报"))
+                ],
+            }
+        )
+    )
+    low_band_attributed = []
+    for city, series, traces in Forecast(cities, edges, params, date(2026, 12, 18)).compute(
+        [event]
+    ):
+        curve = series.get("猪肉")
+        if curve and 5 <= curve.today_score < 10:
+            assert curve.point_explanations.get(TODAY)
+            assert event.event_id in traces
+            assert event.event_id in reach_of(city.adcode, series, traces)
+            low_band_attributed.append(city.adcode)
+    assert low_band_attributed
+
+    net = Network(cities, edges, params)
+    for seized in (True, False):
+        ev = activate(
+            report.model_copy(
+                update={
+                    "is_seized_or_recalled": seized,
+                    "exposure_or_seizure_date": report.incident_date + timedelta(days=2)
+                    if seized
+                    else None,
+                    "media_sources": [
+                        Source(
+                            media="央视新闻",
+                            url="https://example.org/par-causal",
+                            published_at=report.incident_date,
+                        )
+                    ],
+                }
+            )
+        )
+        for day_offset in (0, 7):
+            check_day = ev.incident_date + timedelta(days=day_offset)
+            for st in ("chilled", "frozen"):
+                spread = net.spread_with_variance(ev, st)
+                recs = [
+                    InspectionRecord(
+                        inspection_date=check_day,
+                        adcode=code,
+                        storage=st,
+                        sample_count=10,
+                        fail_count=0,
+                    )
+                    for code in list(spread)[:5]
+                ]
+                terms = _prepare_terms(recs, st, [ev], net, params)
+                h_cal = _raw_hazards_for_records(
+                    terms, 1.0, 1.0, params.media_coverage.prior_elasticity
+                )
+                routes = [spread[r.adcode].propagation for r in recs]
+                variances = [spread[r.adcode].transit_variance for r in recs]
+                p_inf = impulse(ev, st, routes, params, check_day, transit_variances=variances)[
+                    :, TODAY
+                ]
+                np.testing.assert_allclose(h_cal, -np.log1p(-p_inf), atol=1e-10)
+
+
+def test_pre_exposure_accumulation_invariants(report, refs, now):
+    cities, edges, params = refs
+    bad_pre = params.model_dump()
+    bad_pre["supply_levels"]["L4"]["pre_exposure_days"] = 1.0
+    with pytest.raises(ValueError, match="pre_exposure_days"):
+        Parameters.model_validate(bad_pre)
+
+    assert (
+        renewal_psi_scalar(
+            0.0, 1.5, 0.0, 1, 1.5, 11.0, pre_exposure_days=0.0, pre_exposure_gain=0.45
+        )
+        == 0.0
+    )
+    assert (
+        renewal_psi_scalar(
+            -1.0, 1.5, 0.0, 1, 1.5, 11.0, pre_exposure_days=0.0, pre_exposure_gain=0.45
+        )
+        == 0.0
+    )
+
+    event = activate(report)
+    local_route = [Network(cities, edges, params).spread(event, "frozen")["230100"]]
+    no_pre = params.model_copy(update={"pre_exposure_gain": 0.0})
+    small_ev = event.model_copy(
+        update={
+            "supply_chain_level": "L2",
+            "involved_volume_kg": 50.0,
+            "volume_tier": "small_under_100kg",
+            "is_seized_or_recalled": False,
+        }
+    )
+    large_ev = small_ev.model_copy(
+        update={
+            "supply_chain_level": "L3",
+            "involved_volume_kg": 900_000.0,
+            "volume_tier": "massive_over_100t",
+        }
+    )
+    zero_curve = impulse(large_ev, "frozen", local_route, no_pre, now.date())[0]
+    small_curve = impulse(small_ev, "frozen", local_route, params, now.date())[0]
+    large_curve = impulse(large_ev, "frozen", local_route, params, now.date())[0]
+    assert not zero_curve[:10].any()
+    assert large_curve[9] > small_curve[9] > zero_curve[9] == 0.0
+    assert large_curve.max() > zero_curve.max()

@@ -28,6 +28,8 @@ from safebasket.contracts.reference import City, Edge, Parameters, Storage
 from .graph_diffusion import Network
 from .impulse_curve import Vector, impulse
 
+EXPLANATION_SCORE_FLOOR = 5
+
 
 @dataclass
 class Impact:
@@ -147,7 +149,7 @@ def series_for(
     scores = [round(float(x)) for x in raw]
     points: dict[int, list[Contribution]] = {}
     for i, score in enumerate(scores):
-        if score < 10:
+        if score < EXPLANATION_SCORE_FLOOR:
             continue
         if 0 < i < TODAY and (score - scores[i - 1]) * (scores[i + 1] - score) >= 0:
             continue

@@ -8,7 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from safebasket.contracts.calibration import CalibrationArtifact
-from safebasket.contracts.event import ActiveEvent
+from safebasket.contracts.event import ActiveEvent, volume_scale
 from safebasket.contracts.output import Propagation
 from safebasket.contracts.reference import City, Diffusion, Edge, Level, Parameters, Storage
 
@@ -26,6 +26,13 @@ class Route:
 class SpreadPath:
     propagation: Propagation
     transit_variance: float
+
+
+def event_spill_scale(event: ActiveEvent, params: Parameters) -> float:
+    vs = volume_scale(event.involved_volume_kg, event.volume_tier)
+    vol_factor = (vs / 0.55) ** params.spill_volume_exp
+    sev_factor = params.severity_spill_multiplier[event.hazard_severity]
+    return float(min(1.45, max(0.75, vol_factor * sev_factor)))
 
 
 def _haversine_km(a: City, b: City) -> float:
@@ -333,9 +340,12 @@ class Network:
         }
         if level == "L1":
             return result
-        explicit = {d.adcode for d in event.explicit_destinations}
+        explicit = {d.adcode for d in event.explicit_destinations} - {origin}
         multi = self.multipath(origin, storage, level)
         paths = self.paths(origin, storage, level)
+        gamma = self.params.diffusion_exponent
+        spill = event_spill_scale(event, self.params)
+        route_nodes: dict[str, tuple[str, ...]] = {origin: (origin,)}
         for target in sorted((multi.keys() | explicit) - {origin}):
             metrics = multi.get(target)
             if metrics is None and target in explicit:
@@ -348,12 +358,16 @@ class Network:
             hit_prob = metrics[0] if metrics is not None else math.exp(-route.cost)
             mean_days = metrics[1] if metrics is not None else route.days
             var_days = metrics[2] if metrics is not None else 0.0
+            effective_hit = hit_prob**gamma
             if target in explicit:
-                weight = max(rule.explicit_floor, min(0.95, rule.explicit_gain * hit_prob))
+                weight = max(
+                    rule.explicit_floor, min(0.95, rule.explicit_gain * spill * effective_hit)
+                )
             else:
-                weight = min(0.95, rule.diffusion_gain * hit_prob)
+                weight = min(0.95, rule.diffusion_gain * spill * effective_hit)
                 if weight < rule.cutoff:
                     continue
+            route_nodes[target] = route.nodes
             result[target] = SpreadPath(
                 propagation=Propagation(
                     relation="explicit_destination" if target in explicit else "inferred",
@@ -363,6 +377,62 @@ class Network:
                 ),
                 transit_variance=var_days,
             )
+        if level in ("L3", "L4") and explicit:
+            sec_rule = self.params.supply_levels["L2"]
+            for dest in sorted(explicit):
+                dest_spread = result[dest]
+                dest_nodes = route_nodes[dest]
+                dest_weight = dest_spread.propagation.transfer_weight
+                dest_days = dest_spread.propagation.estimated_transit_days
+                dest_var = dest_spread.transit_variance
+                sec_multi = self.multipath(dest, storage, "L2")
+                sec_paths = self.paths(dest, storage, "L2")
+                for nb, (sh, sd, sv) in sorted(sec_multi.items()):
+                    if nb == origin or nb in explicit or nb in dest_nodes:
+                        continue
+                    sec_route = sec_paths.get(nb)
+                    if sec_route is None:
+                        continue
+                    sw = min(0.95, dest_weight * sec_rule.diffusion_gain * spill * (sh**gamma))
+                    if sw < sec_rule.cutoff:
+                        continue
+                    cand_cities = [
+                        *dest_spread.propagation.path_cities,
+                        *(self.cities[n].short for n in sec_route.nodes[1:]),
+                    ]
+                    cand_days = dest_days + sd
+                    cand_var = dest_var + sv
+                    prev = result.get(nb)
+                    if prev is None:
+                        result[nb] = SpreadPath(
+                            propagation=Propagation(
+                                relation="inferred",
+                                path_cities=cand_cities,
+                                estimated_transit_days=cand_days,
+                                transfer_weight=sw,
+                            ),
+                            transit_variance=cand_var,
+                        )
+                    else:
+                        prev_w = prev.propagation.transfer_weight
+                        combined_w = min(0.95, 1.0 - (1.0 - prev_w) * (1.0 - sw))
+                        if sw > prev_w:
+                            result[nb] = SpreadPath(
+                                propagation=Propagation(
+                                    relation="inferred",
+                                    path_cities=cand_cities,
+                                    estimated_transit_days=cand_days,
+                                    transfer_weight=combined_w,
+                                ),
+                                transit_variance=cand_var,
+                            )
+                        else:
+                            result[nb] = SpreadPath(
+                                propagation=prev.propagation.model_copy(
+                                    update={"transfer_weight": combined_w}
+                                ),
+                                transit_variance=prev.transit_variance,
+                            )
         return result
 
     def spread(self, event: ActiveEvent, storage: Storage) -> dict[str, Propagation]:

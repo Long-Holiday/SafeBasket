@@ -52,6 +52,7 @@ class Diffusion(Contract):
     explicit_floor: Unit
     explicit_gain: Unit
     cutoff: Unit
+    pre_exposure_days: float = Field(default=0.0, ge=0, le=14)
 
 
 class StorageParams(Contract):
@@ -85,23 +86,39 @@ class Parameters(Contract):
     hub_transshipment: Unit = 0.85
     nonhub_transshipment: Unit = 0.50
     flow_radiation_mix: Unit = 0.0
+    diffusion_exponent: float = Field(default=0.62, gt=0, le=1)
+    spill_volume_exp: float = Field(default=0.35, ge=0, le=1)
+    seizure_volume_exp: float = Field(default=0.25, ge=0, le=1)
+    severity_spill_multiplier: dict[int, PositiveFloat] = Field(
+        default_factory=lambda: {1: 0.90, 2: 0.95, 3: 1.00, 4: 1.12, 5: 1.22}
+    )
+    pre_exposure_gain: float = Field(default=0.45, ge=0, le=2.0)
+    pre_exposure_volume_exp: float = Field(default=0.30, ge=0, le=1.0)
     media_coverage: MediaCoverageParams = Field(default_factory=MediaCoverageParams)
 
     @model_validator(mode="after")
     def complete(self) -> Self:
         if set(self.severity_base) != set(range(1, 6)) or set(self.storages) != set(STORAGES):
             raise ValueError("Incomplete storage/severity table")
+        if set(self.severity_spill_multiplier) != set(range(1, 6)):
+            raise ValueError("Incomplete severity_spill_multiplier table")
         if set(self.supply_levels) != set(LEVELS):
             raise ValueError("Missing supply level")
         sev = [self.severity_base[i] for i in range(1, 6)]
         if not all(a < b for a, b in zip(sev, sev[1:], strict=False)):
             raise ValueError("severity_base must be strictly increasing from 1 to 5")
+        spill = [self.severity_spill_multiplier[i] for i in range(1, 6)]
+        if not all(a <= b for a, b in zip(spill, spill[1:], strict=False)):
+            raise ValueError("severity_spill_multiplier must be non-decreasing from 1 to 5")
         gains = [self.supply_levels[level].diffusion_gain for level in LEVELS]
         lags = [self.supply_levels[level].dist_lag_days for level in LEVELS]
         if not all(a <= b for a, b in zip(gains, gains[1:], strict=False)):
             raise ValueError("diffusion_gain must be non-decreasing across supply levels")
         if not all(a <= b for a, b in zip(lags, lags[1:], strict=False)):
             raise ValueError("dist_lag_days must be non-decreasing across supply levels")
+        pre_days = [self.supply_levels[level].pre_exposure_days for level in LEVELS]
+        if not all(a <= b for a, b in zip(pre_days, pre_days[1:], strict=False)):
+            raise ValueError("pre_exposure_days must be non-decreasing across supply levels")
         for cfg in self.storages.values():
             if set(cfg.seizure_half_life_days) != set(LEVELS) or set(
                 cfg.seizure_residual_floor
