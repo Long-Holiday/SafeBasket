@@ -71,6 +71,7 @@ const series = z.object({
         event_id: z.string(),
         contribution_score: score,
         share_pct: score,
+        mostly_residual: z.boolean(),
         reason: z.string(),
       }),
     ),

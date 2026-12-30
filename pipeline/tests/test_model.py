@@ -363,7 +363,9 @@ def test_unresolved_severe_scandal_outranks_label_fraud_after_coverage_stops(ref
     assert not by_severity[0].any()
     assert all((a < b).all() for a, b in zip(by_severity, by_severity[1:], strict=False))
     assert (np.diff(series["猪肉"].scores[TODAY:]) <= 0).all()
-    assert "不代表该批次仍在售" in series["猪肉"].point_explanations[TODAY][0].reason
+    residual = series["猪肉"].point_explanations[TODAY][0]
+    assert residual.mostly_residual
+    assert "不代表该批次仍在售" in residual.reason
 
     bad = params.model_dump()
     bad["persistence"]["severity_share"][4] = 0.1

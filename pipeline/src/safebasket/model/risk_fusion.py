@@ -109,12 +109,14 @@ def explain(impact: Impact, day: int, share: int) -> Contribution:
         )
     elif route.control_date:
         reason += f"，{route.control_date} 查封或召回"
-    if impact.signal.unresolved[day] > impact.signal.physical[day]:
+    mostly_residual = bool(impact.signal.unresolved[day] > impact.signal.physical[day])
+    if mostly_residual:
         reason += "，主要为事件残余信号，不代表该批次仍在售"
     return Contribution(
         event_id=e.event_id,
         contribution_score=round(float(100 * impact.values[day])),
         share_pct=share,
+        mostly_residual=mostly_residual,
         reason=reason,
     )
 

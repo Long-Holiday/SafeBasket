@@ -16,5 +16,5 @@ export default defineConfig({
   resolve: { alias: { "@": fileURLToPath(new URL("src", import.meta.url)) } },
   build: { target: ["chrome97", "safari15.4", "firefox104"], assetsInlineLimit: 0 },
   preview: { headers },
-  test: { include: ["src/**/*.test.ts"] },
+  test: { include: ["src/**/*.test.{ts,tsx}"] },
 });

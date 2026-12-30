@@ -53,7 +53,7 @@ uv run python scripts/evaluate_recordings.py ../.recordings/new-batch
 
 `meta.json` 指向本批次，`summary.json` 包含 340 城概览，`cities/{adcode}.json` 仅包含对该城市有风险信号的食材，按今日分数降序，每种从 D−14 到 D+14 共 29 个日点，没有信号时为空。读取时核对三个文件的 `data_version`（UTC 精确到秒），不同则重新获取。生成后先全量校验，再逐文件替换，最后更新 `meta.json`；整批原子上线应由静态托管层完成。
 
-`pipeline_status` 为 `healthy`、`degraded_ingest`、`degraded_llm` 或 `simulation`。调用方必须展示非健康提示。低分或零分仅表示已收录事件的模型信号弱，**不代表检测合格或购买安全**。`peak_7d_score` 包含今天至 D+7；`trend_7d` 对比 D+7 与今天，相差至少 5 分才标记升降。分值达到 5 的当日、未来和部分历史拐点带归因；`propagation_by_food` 区分同一事件在不同食材上的路径。只把 `explicit_destination` 解读为报道提及目的地，中转节点和时间始终是估算。展示新闻标题、摘要时使用纯文本，不渲染为 HTML。
+`pipeline_status` 为 `healthy`、`degraded_ingest`、`degraded_llm` 或 `simulation`。调用方必须展示非健康提示。低分或零分仅表示已收录事件的模型信号弱，**不代表检测合格或购买安全**。`peak_7d_score` 包含今天至 D+7；`trend_7d` 对比 D+7 与今天，相差至少 5 分才标记升降。分值达到 5 的当日、未来和部分历史拐点带归因；`mostly_residual` 为真表示该事件当日信号以残余为主，展示时必须说明不代表批次仍在售；`propagation_by_food` 区分同一事件在不同食材上的路径。只把 `explicit_destination` 解读为报道提及目的地，中转节点和时间始终是估算。展示新闻标题、摘要时使用纯文本，不渲染为 HTML。
 
 `.state/` 下 `events_active.json` 保存聚合事件，`url_seen.json` 保存规范化链接摘要及到期日，`run_meta.json` 保存成功时间、失败数及预算，`pending.json` 保存中断或抽取失败的候选新闻（最多 600 条，下一轮重新预筛，超过 72 小时且超出本轮回看窗口的不再送审）。仅空目录视为冷启动，损坏的状态会阻止覆盖发布。事件满 60 天后，仅在当前所有城市所有食材的单事件贡献都低于 1 分时移除。
 

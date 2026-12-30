@@ -1,5 +1,5 @@
 import { type CityRisk, type Exposure, type Series, TODAY } from "@/shared/contract/risk";
-import { arrival, localControl } from "@/shared/contract/wording";
+import { arrival, localControl, RESIDUAL } from "@/shared/contract/wording";
 import { nickname } from "@/shared/geo/cities";
 import { monthDay } from "@/shared/lib/date";
 import { EventFacts } from "@/shared/ui/EventFacts";
@@ -30,15 +30,14 @@ interface Props {
 }
 
 export function Causes({ risk, food, series, day }: Props) {
-  const shares = new Map(
-    series.point_explanations[day]?.map((item) => [item.event_id, item.share_pct] as const),
-  );
+  const points = new Map(series.point_explanations[day]?.map((item) => [item.event_id, item] as const));
+  const share = (id: string) => points.get(id)?.share_pct ?? 0;
   const related = Object.entries(risk.events)
     .flatMap(([id, trace]) => {
       const exposure = trace.propagation_by_food[food];
       return exposure ? [{ id, trace, exposure }] : [];
     })
-    .sort(({ id: a }, { id: b }) => (shares.get(b) ?? 0) - (shares.get(a) ?? 0));
+    .sort(({ id: a }, { id: b }) => share(b) - share(a));
   const when = day === TODAY ? "今天" : monthDay(risk.dates[day] ?? "");
 
   return (
@@ -54,15 +53,16 @@ export function Causes({ risk, food, series, day }: Props) {
             <summary>
               <span>
                 {trace.title}
-                {shares.has(id) && (
+                {points.has(id) && (
                   <small>
-                    占{when}分数的 {shares.get(id)}%
+                    占{when}分数的 {share(id)}%
                   </small>
                 )}
               </span>
             </summary>
             <div className={styles.body}>
               <Route exposure={exposure} food={food} />
+              {points.get(id)?.mostly_residual && <p className={styles.basis}>{RESIDUAL}</p>}
               <EventFacts event={trace} control={localControl(trace, exposure)} />
             </div>
           </details>

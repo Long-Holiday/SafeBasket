@@ -18,6 +18,8 @@ export const SUPPLY_LEVELS: Record<EventBrief["supply_chain_level"], string> = {
   L4: "主产区大范围",
 };
 
+export const RESIDUAL = "这部分分数主要来自事件的残余影响，不代表涉事批次仍在售。";
+
 const UNCONTROLLED = "尚未见查封或召回报道";
 const controlled = (date: string | null) =>
   `${date ? monthDay(date) : ""}有查封或召回报道，不代表外销批次已全部追回`;

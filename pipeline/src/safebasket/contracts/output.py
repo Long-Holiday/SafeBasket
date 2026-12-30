@@ -135,6 +135,7 @@ class Contribution(Contract):
     event_id: Text
     contribution_score: Score
     share_pct: Score
+    mostly_residual: bool
     reason: Text
 
 
