@@ -59,7 +59,9 @@ uv run python scripts/evaluate_recordings.py ../.recordings/new-batch
 
 `data_ref/manual_overrides.yaml` 支持 `suppress_event_ids` 和 `add_events`。后者每项采用 `contracts/event.py` 的 `Report`：按 `harbin.json` 的事件字段去掉 `is_valid_food_safety_alert`、`event_type`、`reject_reason`，补上 `media_sources: [{media: 媒体名, published_at: 'YYYY-MM-DD', url: https://...}]`。人工数据需填写正确的省、市、区划码；线上抽取会按省市名纠正代码。补录后会进快照，撤下请使用事件 ID 屏蔽。被屏蔽的 ID 不等于永久屏蔽所有后续不同标题的报道。
 
-`.github/workflows/pipeline-6h.yml` 在默认分支定时或手动运行，需要 Actions 写仓库权限、允许更新 `state-snapshot` 分支以及 `DEEPSEEK_API_KEY` Secret。单提交快照用 `--force-with-lease` 防覆盖，定期备份事件文件。`safebasket-data` Artifact 是供前端/部署作业消费的**数据目录内容**，不执行 Cloudflare 部署。未配置密钥时不要把空快照的输出作为实时预警上线。
+`.github/workflows/pipeline-6h.yml` 在默认分支定时或手动运行，需要 Actions 写仓库权限、允许更新 `state-snapshot` 分支以及 `DEEPSEEK_API_KEY` Secret。单提交快照用 `--force-with-lease` 防覆盖，定期备份事件文件。`safebasket-data` Artifact 是供部署作业消费的**数据目录内容**。
+
+`deploy` 作业用该 Artifact 构建前端并发布到 Cloudflare Pages 项目 `safebasket`，模拟数据或零事件数据会被拒绝。需要先用 `npx wrangler pages project create safebasket --production-branch main` 建立项目，再配置 Secret `CLOUDFLARE_API_TOKEN`（Cloudflare Pages 编辑权限）和 Variable `CLOUDFLARE_ACCOUNT_ID`、`VITE_TENCENT_MAP_KEY`。未配置 `CLOUDFLARE_ACCOUNT_ID` 时跳过部署，未配置地图 Key 时页面不显示底图。
 
 ## 数学假设、校准与验证
 
