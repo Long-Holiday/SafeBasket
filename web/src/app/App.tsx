@@ -102,7 +102,7 @@ export function App() {
       </header>
       {report && (
         <div role="status" className={styles.notices}>
-          {notices(report.meta, new Date(), failed).map((text) => (
+          {notices(report.meta, failed).map((text) => (
             <p key={text}>{text}</p>
           ))}
         </div>

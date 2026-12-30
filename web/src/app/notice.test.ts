@@ -13,14 +13,9 @@ const meta: Meta = {
   calibration_status: "uncalibrated",
 };
 
-it("按北京时间判断数据是否过期", () => {
-  expect(notices(meta, new Date("2026-12-29T15:59:00Z"), false)).toEqual([]);
-  expect(notices(meta, new Date("2026-12-29T16:01:00Z"), false)[0]).toContain("1 天没更新");
-});
-
-it("是否提示降级只由后端文案决定", () => {
-  const now = new Date("2026-12-29T06:00:00Z");
-  const degraded = { ...meta, pipeline_status: "degraded_ingest" as const };
-  expect(notices(degraded, now, false)).toEqual([]);
-  expect(notices({ ...degraded, degraded_notice: "提示" }, now, false)).toEqual(["提示"]);
+it("提示只来自后端文案和断网状态，数据日期较早时不提示", () => {
+  const stale = { ...meta, anchor_date: "2020-01-01", pipeline_status: "degraded_ingest" as const };
+  expect(notices(stale, false)).toEqual([]);
+  expect(notices({ ...stale, degraded_notice: "提示" }, false)).toEqual(["提示"]);
+  expect(notices(stale, true)).toEqual([expect.stringContaining("连不上网络")]);
 });
