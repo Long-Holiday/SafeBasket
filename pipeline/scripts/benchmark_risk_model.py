@@ -9,7 +9,7 @@ import numpy as np
 from safebasket.cli import ROOT, reference
 from safebasket.contracts.calibration import InspectionRecord, LogisticsFlowRecord
 from safebasket.contracts.event import ActiveEvent, Alert, Food, Incident, Report, Source
-from safebasket.contracts.reference import City, Edge, Parameters
+from safebasket.contracts.reference import City, Edge, Parameters, Storage
 from safebasket.model.calibration import (
     _prior_flow_matrix,
     _weighted_kl,
@@ -195,6 +195,139 @@ def _simulation_footprint(
     return harbin_summary
 
 
+def _media_coverage_ablation(
+    cities: dict[str, City], edges: list[Edge], params: Parameters
+) -> dict[str, object]:
+    rng = np.random.default_rng(123)
+    hubs = [c for c in ("230100", "410100", "370100", "110000", "440100", "510100") if c in cities]
+    storages: tuple[Storage, ...] = ("frozen", "chilled", "perishable", "ambient")
+    true_elasticity: dict[Storage, float] = {
+        "frozen": 0.85,
+        "chilled": 0.70,
+        "perishable": 0.65,
+        "ambient": 0.80,
+    }
+    start = date(2026, 1, 1)
+    events: list[ActiveEvent] = []
+    neutral_events: list[ActiveEvent] = []
+    for idx in range(32):
+        storage = storages[idx % len(storages)]
+        origin = hubs[idx % len(hubs)]
+        inc_day = start + timedelta(days=idx * 8 + int(rng.integers(0, 3)))
+        seize_day = inc_day + timedelta(days=int(rng.integers(2, 5)))
+        if (idx // len(storages)) % 2 == 0:
+            sources = [
+                Source(
+                    media=m,
+                    url=f"https://example.org/ablation/{idx}/{k}",
+                    published_at=inc_day + timedelta(days=min(k, 3)),
+                )
+                for k, m in enumerate(
+                    ("央视新闻", "新华社", "人民日报", "第一财经", "财新", "南方日报")
+                )
+            ]
+        else:
+            sources = [
+                Source(
+                    media="自媒体A",
+                    url=f"https://example.org/ablation/{idx}/0",
+                    published_at=inc_day,
+                )
+            ]
+        rep = Report(
+            title_concise=f"媒体覆盖消融事件{idx}",
+            incident_date=inc_day,
+            exposure_or_seizure_date=seize_day,
+            is_seized_or_recalled=True,
+            foods=[Food(name=f"食材_{storage}", mention=storage, storage=storage)],
+            hazard_type="pathogen",
+            hazard_severity=4,
+            supply_chain_level="L3",
+            origin_location=cities[origin].location(),
+            explicit_destinations=[],
+            involved_volume_kg=None,
+            volume_tier="medium_100kg_to_10t",
+            plain_summary_for_elderly="合成多品类媒体覆盖规模消融测试事件。",
+            confidence=0.9,
+            media_sources=sources,
+        )
+        events.append(activate(rep))
+        neutral_events.append(
+            activate(
+                rep.model_copy(
+                    update={
+                        "media_sources": [
+                            Source(
+                                media="普通媒体",
+                                url=f"https://example.org/ablation-neutral/{idx}",
+                                published_at=inc_day,
+                            )
+                        ]
+                    }
+                )
+            )
+        )
+
+    net = Network(cities, edges, params)
+    spreads = {
+        (ev.event_id, ev.foods[0].storage): net.spread_with_variance(ev, ev.foods[0].storage)
+        for ev in events
+    }
+
+    inspections: list[InspectionRecord] = []
+    sample_cities = sorted(set(hubs) | set(sorted(cities)[::25]))
+    for week in range(36):
+        day = start + timedelta(days=week * 7 + 3)
+        for storage in storages:
+            el = true_elasticity[storage]
+            for code in sample_cities:
+                h_ev = 0.0
+                for ev in events:
+                    if ev.incident_date >= day or ev.foods[0].storage != storage:
+                        continue
+                    hit = spreads[ev.event_id, storage].get(code)
+                    if hit is None:
+                        continue
+                    val = impulse(
+                        ev,
+                        storage,
+                        [hit.propagation],
+                        params,
+                        day,
+                        transit_variances=[hit.transit_variance],
+                        media_elasticity=el,
+                    )[0, 14]
+                    h_ev += -math.log1p(-float(val))
+                h0 = -math.log1p(-0.015)
+                p = float(np.clip(-math.expm1(-(h0 + 0.50 * h_ev)), 1e-4, 0.95))
+                inspections.append(
+                    InspectionRecord(
+                        inspection_date=day,
+                        adcode=code,
+                        storage=storage,
+                        sample_count=50,
+                        fail_count=int(rng.binomial(50, p)),
+                        source="synthetic_ablation",
+                    )
+                )
+
+    m_with = rolling_origin_evaluate(events, inspections, cities, edges, params, folds=3)
+    m_no = rolling_origin_evaluate(neutral_events, inspections, cities, edges, params, folds=3)
+    cal_full = fit_calibration(
+        events, inspections, cities, edges, params, data_source_note="ablation"
+    )
+    return {
+        "recovered_media_weights": {
+            s: round(cal_full.storages[s].media_hazard_weight, 4) for s in storages
+        },
+        "true_media_weights": true_elasticity,
+        "baseline_eb": m_with["baseline_eb"].model_dump(),
+        "uncalibrated_physics": m_with["uncalibrated_physics"].model_dump(),
+        "calibrated_no_media": m_no["calibrated_model"].model_dump(),
+        "calibrated_with_media": m_with["calibrated_model"].model_dump(),
+    }
+
+
 def main() -> None:
     cities, edges, params = reference(ROOT / "data_ref")
     events, inspections, logistics = _generate_synthetic_dataset(cities, edges, params)
@@ -238,6 +371,7 @@ def main() -> None:
             },
         },
         "rolling_origin_cv": {k: v.model_dump() for k, v in metrics.items()},
+        "media_coverage_ablation": _media_coverage_ablation(cities, edges, params),
         "harbin_simulation": _simulation_footprint(cities, edges, params),
     }
     print(json.dumps(report, indent=2, ensure_ascii=False))

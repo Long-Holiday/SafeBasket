@@ -158,20 +158,35 @@ def _estimate_outbound(
     obs_pairs: dict[tuple[str, str], float],
     cities: dict[str, City],
     params: Parameters | None = None,
+    edges: list[Edge] | None = None,
+    storage: Storage | None = None,
 ) -> dict[str, float]:
     total_obs = sum(obs_pairs.values())
     if total_obs <= 0:
         return {}
     o_exp = params.flow_origin_exp if params is not None else 0.25
+    d_exp = params.flow_dest_exp if params is not None else 0.50
     hub_boost = params.hub_capacity_boost if params is not None else 0.50
-    obs_origins = {src for src, _ in obs_pairs}
     prov_weight: dict[str, float] = defaultdict(float)
     prov_out: dict[str, float] = defaultdict(float)
-    for code in obs_origins:
-        city = cities[code]
-        pop = float(city.population or 5_000_000)
-        hi = 1.0 + hub_boost if city.hub else 1.0
-        prov_weight[code[:2]] += hi * ((pop / 5_000_000.0) ** o_exp)
+    if edges is not None and storage is not None and params is not None:
+        km_lookup = {(e.source, e.target): e.km for e in edges}
+        radius = params.storages[storage].cold_chain_radius_km
+        for src, dst in obs_pairs:
+            km = km_lookup.get((src, dst))
+            if km is None:
+                continue
+            c_src, c_dst = cities[src], cities[dst]
+            hi = 1.0 + hub_boost if c_src.hub else 1.0
+            pi = float(c_src.population or 5_000_000) / 5_000_000.0
+            pj = float(c_dst.population or 5_000_000) / 5_000_000.0
+            prov_weight[src[:2]] += hi * (pi**o_exp) * (pj**d_exp) * math.exp(-km / radius)
+    if not prov_weight:
+        for code in {src for src, _ in obs_pairs}:
+            city = cities[code]
+            pop = float(city.population or 5_000_000)
+            hi = 1.0 + hub_boost if city.hub else 1.0
+            prov_weight[code[:2]] += hi * ((pop / 5_000_000.0) ** o_exp)
     for (src, _), vol in obs_pairs.items():
         prov_out[src[:2]] += vol
     total_weight = sum(prov_weight.values())
@@ -180,6 +195,8 @@ def _estimate_outbound(
     prior_mass = 0.25 * total_obs / max(1, len(prov_out))
     overrides: dict[str, float] = {}
     for prov, vol in sorted(prov_out.items()):
+        if prov_weight[prov] <= 0:
+            continue
         expected = total_obs * (prov_weight[prov] / total_weight)
         ratio = (vol + prior_mass) / (expected + prior_mass)
         overrides[prov] = round(min(1.6, max(0.5, ratio)), 4)
@@ -276,7 +293,7 @@ def _score_flow_candidate(
         train_pairs = {
             (s, d): v for (s, d), v in obs_pairs.items() if base_net.index[s] not in holdout
         }
-        fold_out = _estimate_outbound(train_pairs, cities, params)
+        fold_out = _estimate_outbound(train_pairs, cities, params, edges, storage)
         mat = _prior_flow_matrix(storage, cities, edges, params, fold_out, mix, r_scale, base_net)
         test_obs = {i: obs_by_origin[i] for i in holdout}
         fold_kl += _weighted_kl(mat, test_obs)
@@ -332,7 +349,7 @@ def calibrate_logistics(
             hyper[storage] = (params.flow_radiation_mix, 1.0, 500.0)
             continue
 
-        overrides = _estimate_outbound(obs_pairs, cities, params)
+        overrides = _estimate_outbound(obs_pairs, cities, params, edges, storage)
         if overrides:
             outbound_overrides[storage] = overrides
 

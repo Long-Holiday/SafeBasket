@@ -14,6 +14,7 @@ from safebasket.contracts.calibration import (
 from safebasket.contracts.event import ActiveEvent, Food, Report, Source
 from safebasket.contracts.output import CityRiskPayload, MetaPayload
 from safebasket.model.calibration import (
+    _estimate_outbound,
     _prior_flow_matrix,
     _weighted_kl,
     as_of_events,
@@ -25,6 +26,7 @@ from safebasket.model.calibration import (
     rolling_origin_evaluate,
 )
 from safebasket.model.graph_diffusion import Network
+from safebasket.model.impulse_curve import impulse
 from safebasket.model.risk_fusion import beta_calibrate
 from safebasket.state.deduplicator import activate
 
@@ -304,3 +306,193 @@ def test_logistics_calibration_and_end_to_end_cli(tmp_path, refs, monkeypatch):
     assert sf.calibrated_fail_prob is not None and sf.fail_prob_ci90 is not None
     assert sf.fail_prob_ci90[0] <= sf.fail_prob_ci90[1]
     assert sf.risk_ratio is not None and sf.risk_ratio > 1.0
+
+
+def test_em_deconvolves_hub_baseline_under_outbreak_contamination(refs):
+    cities, edges, params = refs
+    rng = np.random.default_rng(19)
+    start = date(2026, 1, 1)
+    hubs = ["230100", "410100", "370100"]
+    events = [
+        activate(
+            Report(
+                title_concise=f"去混叠事件{i}",
+                incident_date=start + timedelta(days=i * 14),
+                exposure_or_seizure_date=start + timedelta(days=i * 14 + 3),
+                is_seized_or_recalled=True,
+                foods=[Food(name="冻猪肉", mention="冻猪肉", storage="frozen")],
+                hazard_type="pathogen",
+                hazard_severity=5,
+                supply_chain_level="L3",
+                origin_location=cities[hubs[i % len(hubs)]].location(),
+                explicit_destinations=[],
+                involved_volume_kg=60_000.0,
+                volume_tier="large_10t_to_100t",
+                plain_summary_for_elderly="测试事件。",
+                confidence=0.95,
+                media_sources=[
+                    Source(
+                        media="央视新闻",
+                        url=f"https://example.org/em/{i}",
+                        published_at=start + timedelta(days=i * 14),
+                    )
+                ],
+            )
+        )
+        for i in range(18)
+    ]
+    net = Network(cities, edges, params)
+    spreads = {e.event_id: net.spread_with_variance(e, "frozen") for e in events}
+    inspections: list[InspectionRecord] = []
+    sample_cities = [*hubs, "140300", "211000", "330200"]
+    for week in range(36):
+        day = start + timedelta(days=week * 7 + 3)
+        for code in sample_cities:
+            h_ev = 0.0
+            for ev in events:
+                if ev.incident_date >= day:
+                    continue
+                hit = spreads[ev.event_id].get(code)
+                if hit is None:
+                    continue
+                val = impulse(
+                    ev,
+                    "frozen",
+                    [hit.propagation],
+                    params,
+                    day,
+                    transit_variances=[hit.transit_variance],
+                )[0, 14]
+                h_ev += -np.log1p(-float(val))
+            p = float(np.clip(-np.expm1(-(-np.log1p(-0.015) + 0.65 * h_ev)), 1e-4, 0.95))
+            inspections.append(
+                InspectionRecord(
+                    inspection_date=day,
+                    adcode=code,
+                    storage="frozen",
+                    sample_count=60,
+                    fail_count=int(rng.binomial(60, p)),
+                )
+            )
+    raw_eb = fit_empirical_bayes(inspections, cities)["frozen"][4]
+    cal = fit_calibration(events, inspections, cities, edges, params).storages["frozen"]
+    for hub in hubs:
+        raw_err = abs(raw_eb[hub].mean - 0.015)
+        em_err = abs(cal.city_baselines[hub].mean - 0.015)
+        assert em_err < raw_err * 0.25
+        assert cal.city_baselines[hub].mean < 0.045
+
+
+def test_estimate_outbound_avoids_population_and_unobserved_bias(refs):
+    cities, edges, params = refs
+    origins = ["230100", "410100", "440100", "110000"]
+    true_mult = {"23": 1.5, "41": 1.0, "44": 1.0, "11": 1.0}
+    net = Network(cities, edges, params)
+    mat = _prior_flow_matrix("frozen", cities, edges, params, true_mult, 0.0, 1.0, net)
+    obs_pairs = {
+        (e.source, e.target): float(mat[net.index[e.source], net.index[e.target]] * 100_000.0)
+        for e in edges
+        if e.source in origins
+    }
+    est = _estimate_outbound(obs_pairs, cities, params, edges, "frozen")
+    assert est["23"] > est["44"] and est["23"] > est["11"]
+    for neutral in ("41", "44", "11"):
+        assert 0.80 <= est[neutral] <= 1.05
+
+
+def test_media_coverage_calibration_improves_oos_predictions(refs):
+    cities, edges, params = refs
+    rng = np.random.default_rng(77)
+    hubs = ["230100", "410100", "370100", "110000"]
+    start = date(2026, 1, 1)
+    events: list[ActiveEvent] = []
+    neutral: list[ActiveEvent] = []
+    for idx in range(20):
+        origin = hubs[idx % len(hubs)]
+        inc = start + timedelta(days=idx * 10)
+        sources = (
+            [
+                Source(
+                    media=m,
+                    url=f"https://example.org/mc/{idx}/{k}",
+                    published_at=inc + timedelta(days=min(k, 2)),
+                )
+                for k, m in enumerate(("央视新闻", "新华社", "人民日报", "第一财经", "财新"))
+            ]
+            if idx % 2 == 0
+            else [Source(media="自媒体A", url=f"https://example.org/mc/{idx}/0", published_at=inc)]
+        )
+        rep = Report(
+            title_concise=f"媒体校准测试{idx}",
+            incident_date=inc,
+            exposure_or_seizure_date=inc + timedelta(days=3),
+            is_seized_or_recalled=True,
+            foods=[Food(name="冻猪肉", mention="冻猪肉", storage="frozen")],
+            hazard_type="pathogen",
+            hazard_severity=4,
+            supply_chain_level="L3",
+            origin_location=cities[origin].location(),
+            explicit_destinations=[],
+            involved_volume_kg=None,
+            volume_tier="medium_100kg_to_10t",
+            plain_summary_for_elderly="测试。",
+            confidence=0.9,
+            media_sources=sources,
+        )
+        events.append(activate(rep))
+        neutral.append(
+            activate(
+                rep.model_copy(
+                    update={
+                        "media_sources": [
+                            Source(
+                                media="普通媒体",
+                                url=f"https://example.org/mcn/{idx}",
+                                published_at=inc,
+                            )
+                        ]
+                    }
+                )
+            )
+        )
+    net = Network(cities, edges, params)
+    spreads = {e.event_id: net.spread_with_variance(e, "frozen") for e in events}
+    inspections: list[InspectionRecord] = []
+    for w in range(30):
+        day = start + timedelta(days=w * 7 + 3)
+        for code in [*hubs, "440100", "510100"]:
+            h_ev = 0.0
+            for ev in events:
+                if ev.incident_date >= day:
+                    continue
+                hit = spreads[ev.event_id].get(code)
+                if hit is None:
+                    continue
+                val = impulse(
+                    ev,
+                    "frozen",
+                    [hit.propagation],
+                    params,
+                    day,
+                    transit_variances=[hit.transit_variance],
+                    media_elasticity=0.85,
+                )[0, 14]
+                h_ev += -np.log1p(-float(val))
+            p = float(np.clip(-np.expm1(-(-np.log1p(-0.015) + 0.55 * h_ev)), 1e-4, 0.95))
+            inspections.append(
+                InspectionRecord(
+                    inspection_date=day,
+                    adcode=code,
+                    storage="frozen",
+                    sample_count=50,
+                    fail_count=int(rng.binomial(50, p)),
+                )
+            )
+    m_with = rolling_origin_evaluate(events, inspections, cities, edges, params, folds=3)[
+        "calibrated_model"
+    ]
+    m_no = rolling_origin_evaluate(neutral, inspections, cities, edges, params, folds=3)[
+        "calibrated_model"
+    ]
+    assert m_with.log_loss < m_no.log_loss
+    assert (m_with.pr_auc or 0.0) > (m_no.pr_auc or 0.0)
