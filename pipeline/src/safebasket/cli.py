@@ -96,6 +96,10 @@ def process(
     return reports, "degraded_ingest" if groups and not processed else status
 
 
+def allowance(name: str) -> float:
+    return float(os.getenv(name) or "inf")
+
+
 def gather(
     state: Snapshot,
     cities: dict[str, City],
@@ -146,8 +150,8 @@ def gather(
                 api,
                 cities,
                 os.getenv("DEEPSEEK_MODEL") or "deepseek-flash",
-                int(os.getenv("MAX_LLM_CALLS_PER_RUN", "40")),
-                float(os.getenv("MAX_DAILY_COST_CNY", "2.0")),
+                allowance("MAX_LLM_CALLS_PER_RUN"),
+                allowance("MAX_DAILY_COST_CNY"),
                 state.meta.tokens,
                 state.meta.estimated_cny,
                 recorder.completion if recorder else None,

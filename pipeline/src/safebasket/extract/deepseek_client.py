@@ -155,7 +155,7 @@ class DeepSeek:
         client: OpenAI,
         cities: dict[str, City],
         model: str,
-        limit: int,
+        limit: float,
         daily_cny: float,
         tokens: int,
         spent: float,
@@ -165,7 +165,7 @@ class DeepSeek:
         self.client = client
         self.cities = cities
         self.model = model
-        self.remaining = min(limit, 40)
+        self.remaining = limit
         self.daily_cny = daily_cny
         self.tokens = tokens
         self.spent = spent

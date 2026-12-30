@@ -7,7 +7,7 @@ import yaml
 from openai import OpenAI
 from pydantic import ValidationError
 
-from safebasket.cli import ROOT, process
+from safebasket.cli import ROOT, allowance, process
 from safebasket.contracts.event import Food, Source
 from safebasket.extract.deepseek_client import DeepSeek, Unavailable, parse_result
 from safebasket.extract.evidence import timeline
@@ -246,6 +246,49 @@ def test_known_foods_are_offered_to_the_llm_and_reused(monkeypatch, refs, alert,
 def test_food_name_must_be_one_specific_ingredient(name):
     with pytest.raises(ValidationError):
         Food(name=name, mention=name, storage="chilled")
+
+
+def test_llm_usage_is_unlimited_unless_configured(monkeypatch, refs, article, now):
+    calls = []
+
+    def reject(request):
+        calls.append(request)
+        content = json.dumps(
+            {
+                "is_valid_food_safety_alert": False,
+                "event_type": "rumor_debunk",
+                "reject_reason": "辟谣",
+            }
+        )
+        message = {"role": "assistant", "content": content}
+        return httpx.Response(
+            200,
+            json={
+                "id": "x",
+                "created": 1,
+                "object": "chat.completion",
+                "model": "test",
+                "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10**6, "completion_tokens": 0, "total_tokens": 10**6},
+            },
+        )
+
+    monkeypatch.setattr("safebasket.extract.deepseek_client.time.sleep", lambda _: None)
+    names = ("MAX_LLM_CALLS_PER_RUN", "MAX_DAILY_COST_CNY")
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    with OpenAI(
+        api_key="offline", http_client=httpx.Client(transport=httpx.MockTransport(reject))
+    ) as api:
+        client = DeepSeek(api, refs[0], "test", *map(allowance, names), 0, 0)
+        for _ in range(41):
+            assert client.extract(article, now.date(), {}) is None
+        assert len(calls) == 41 and client.spent > 2
+        monkeypatch.setenv(names[0], "1")
+        limited = DeepSeek(api, refs[0], "test", *map(allowance, names), 0, 0)
+        limited.extract(article, now.date(), {})
+        with pytest.raises(Unavailable):
+            limited.extract(article, now.date(), {})
 
 
 def test_transient_failure_opens_circuit(monkeypatch, refs, article, now):
