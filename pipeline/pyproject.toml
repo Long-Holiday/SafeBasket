@@ -25,6 +25,7 @@ dev = [
     "types-pyyaml",
     "types-networkx",
     "scikit-learn>=1.10,<2",
+    "lightgbm>=4.6,<5",
 ]
 
 [tool.ruff]

@@ -595,10 +595,14 @@ def test_ml_weights_batches_and_ignores_test_counts(refs, monkeypatch):
     with pytest.raises(ValueError, match="precede"):
         _predict_ml(test, train, cities, hazard, hazard)
 
-    repeated = train * 20
-    fitted = _predict_ml(repeated, test, cities, np.tile(hazard[::-1], 20), hazard)
-    assert fitted["gradient_boosting"][0] == fitted["gradient_boosting"][1]
-    assert fitted["physics_gbdt"][0] < fitted["physics_gbdt"][1]
+    repeated = train * 60
+    train_hazards = np.tile(hazard[::-1], len(repeated) // 2)
+    fitted = _predict_ml(repeated, test, cities, train_hazards, hazard)
+    for plain, hybrid in (("gradient_boosting", "physics_gbdt"), ("lightgbm", "physics_lightgbm")):
+        assert fitted[plain][0] == fitted[plain][1]
+        assert fitted[hybrid][0] < fitted[hybrid][1]
+    screened = _predict_ml(repeated, test, cities, train_hazards, hazard, screening_only=True)
+    np.testing.assert_array_equal(screened["physics_gbdt"], fitted["physics_gbdt"])
 
 
 def test_real_inspection_dataset_integrity_and_benchmark(refs):

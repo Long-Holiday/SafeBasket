@@ -388,7 +388,39 @@ def _metric_delta(new: EvaluationMetrics, ref: EvaluationMetrics) -> dict[str, f
     }
 
 
-ML_VARIANTS = ("logistic", "random_forest", "gradient_boosting", "physics_gbdt")
+ML_VARIANTS = (
+    "logistic",
+    "random_forest",
+    "gradient_boosting",
+    "physics_gbdt",
+    "lightgbm",
+    "physics_lightgbm",
+)
+BLEND_BASES = ("physics_gbdt", "physics_lightgbm")
+
+
+def _lightgbm(train: Vector, test: Vector, labels: Vector, weights: Vector) -> Vector:
+    import lightgbm as lgb
+
+    model = lgb.train(
+        {
+            "objective": "binary",
+            "learning_rate": 0.05,
+            "num_leaves": 7,
+            "max_depth": 3,
+            "min_data_in_leaf": 10,
+            "min_sum_hessian_in_leaf": 2.0,
+            "lambda_l2": 2.0,
+            "seed": 42,
+            "deterministic": True,
+            "force_col_wise": True,
+            "num_threads": 1,
+            "verbosity": -1,
+        },
+        lgb.Dataset(train, label=labels, weight=weights),
+        num_boost_round=80,
+    )
+    return np.asarray(model.predict(test, num_threads=1), dtype=np.float64)
 
 
 def _predict_ml(
@@ -397,6 +429,8 @@ def _predict_ml(
     cities: dict[str, City],
     train_hazards: Vector,
     test_hazards: Vector,
+    *,
+    screening_only: bool = False,
 ) -> dict[str, Vector]:
     from sklearn.base import clone
     from sklearn.ensemble import GradientBoostingClassifier, RandomForestRegressor
@@ -422,24 +456,26 @@ def _predict_ml(
     n = np.array([r.sample_count for r in train], dtype=float)
     k = np.array([r.fail_count for r in train], dtype=float)
     if k.sum() in (0, n.sum()):
-        return {name: np.full(len(test), (k.sum() + 0.5) / (n.sum() + 1)) for name in ML_VARIANTS}
+        names = ("physics_gbdt",) if screening_only else ML_VARIANTS
+        return {name: np.full(len(test), (k.sum() + 0.5) / (n.sum() + 1)) for name in names}
 
     weights = np.concatenate([n - k, k])
     mask = weights > 0
     rows = np.vstack([x, x])[mask]
-    labels = np.repeat([0, 1], len(train))[mask]
-    logistic = LogisticRegression(alpha=10.0, tol=1e-8, max_iter=500)
+    labels = np.repeat([0.0, 1.0], len(train))[mask]
+    weights = weights[mask]
+    physics_rows = np.column_stack((rows, np.tile(train_hazards, 2)[mask]))
+    physics_test = np.column_stack((xt, test_hazards))
     boosting = GradientBoostingClassifier(
         n_estimators=80, learning_rate=0.05, max_depth=2, min_samples_leaf=10, random_state=42
     )
+    hybrid = clone(boosting).fit(physics_rows, labels, sample_weight=weights)
+    hybrid_probs = hybrid.predict_proba(physics_test)[:, 1]
+    if screening_only:
+        return {"physics_gbdt": hybrid_probs}
+    logistic = LogisticRegression(alpha=10.0, tol=1e-8, max_iter=500)
     for classifier in (logistic, boosting):
-        classifier.fit(rows, labels, sample_weight=weights[mask])
-    hybrid = clone(boosting)
-    hybrid.fit(
-        np.column_stack((rows, np.tile(train_hazards, 2)[mask])),
-        labels,
-        sample_weight=weights[mask],
-    )
+        classifier.fit(rows, labels, sample_weight=weights)
     forest = RandomForestRegressor(
         n_estimators=200, bootstrap=False, min_samples_leaf=5, max_features=0.5, random_state=42
     )
@@ -448,12 +484,14 @@ def _predict_ml(
         "logistic": logistic.predict_proba(xt)[:, 1],
         "random_forest": forest.predict(xt),
         "gradient_boosting": boosting.predict_proba(xt)[:, 1],
-        "physics_gbdt": hybrid.predict_proba(np.column_stack((xt, test_hazards)))[:, 1],
+        "physics_gbdt": hybrid_probs,
+        "lightgbm": _lightgbm(rows, xt, labels, weights),
+        "physics_lightgbm": _lightgbm(physics_rows, physics_test, labels, weights),
     }
 
 
-def screening_blend(calibrated: Vector, physics_gbdt: Vector) -> Vector:
-    return (calibrated + physics_gbdt) / 2.0
+def screening_blend(calibrated: Vector, physics_model: Vector) -> Vector:
+    return (calibrated + physics_model) / 2.0
 
 
 def _evaluate_real_cv(
@@ -485,7 +523,7 @@ def _evaluate_real_cv(
         "current_calibrated",
         "current_calibrated_with_logistics",
         *ML_VARIANTS,
-        "physics_gbdt_blend",
+        *(f"{name}_blend" for name in BLEND_BASES),
     )
     preds: dict[str, list[float]] = {name: [] for name in variant_names}
     all_n: list[int] = []
@@ -580,9 +618,10 @@ def _evaluate_real_cv(
             ),
         }
         h_leg = _record_hazards(test_insp, events, cities, edges, legacy_params)
-        fold_preds["physics_gbdt_blend"] = screening_blend(
-            fold_preds["current_calibrated"], fold_preds["physics_gbdt"]
-        )
+        for name in BLEND_BASES:
+            fold_preds[f"{name}_blend"] = screening_blend(
+                fold_preds["current_calibrated"], fold_preds[name]
+            )
 
         for idx, rec in enumerate(test_insp):
             all_n.append(rec.sample_count)
@@ -685,7 +724,7 @@ def _evaluate_real_cv(
                 "current_calibrated",
                 "current_calibrated_with_logistics",
                 *ML_VARIANTS,
-                "physics_gbdt_blend",
+                *(f"{name}_blend" for name in BLEND_BASES),
             )
         }
         per_storage[storage] = {
@@ -700,6 +739,15 @@ def _evaluate_real_cv(
         "folds": fold_summaries,
         "rolling_origin_real_inspections": {k: v.model_dump() for k, v in overall_metrics.items()},
         "comparison_deltas": {
+            "lightgbm_minus_gradient_boosting": _metric_delta(
+                overall_metrics["lightgbm"], overall_metrics["gradient_boosting"]
+            ),
+            "physics_lightgbm_minus_lightgbm": _metric_delta(
+                overall_metrics["physics_lightgbm"], overall_metrics["lightgbm"]
+            ),
+            "lightgbm_blend_minus_current_calibrated": _metric_delta(
+                overall_metrics["physics_lightgbm_blend"], overall_metrics["current_calibrated"]
+            ),
             "physics_gbdt_minus_gradient_boosting": _metric_delta(
                 overall_metrics["physics_gbdt"], overall_metrics["gradient_boosting"]
             ),

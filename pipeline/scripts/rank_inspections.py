@@ -37,7 +37,9 @@ def rank_inspections(dataset_dir: Path, day: date) -> dict[str, Any]:
         candidates, events, cities, edges, params, fitted, use_events=True
     )
     hazards = _record_hazards(train + candidates, events, cities, edges, params)
-    ml = _predict_ml(train, candidates, cities, hazards[: len(train)], hazards[len(train) :])
+    ml = _predict_ml(
+        train, candidates, cities, hazards[: len(train)], hazards[len(train) :], screening_only=True
+    )
     scores = screening_blend(baseline, ml["physics_gbdt"])
     ranks = rankdata(-scores, method="min")
     baseline_ranks = rankdata(-baseline, method="min")
