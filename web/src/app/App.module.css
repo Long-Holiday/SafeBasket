@@ -23,6 +23,13 @@
   font-size: 1.25rem;
   font-weight: 800;
 }
+.disclaimer {
+  margin: 0;
+  padding: 0.6rem var(--gutter);
+  background: var(--tone-1);
+  text-align: center;
+  text-wrap: balance;
+}
 .notices p {
   margin: 0;
   padding: 0.6rem var(--gutter);

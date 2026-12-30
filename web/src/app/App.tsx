@@ -80,6 +80,10 @@ export function App() {
           </p>
           <LargeText />
         </div>
+        <p className={styles.disclaimer}>
+          <strong>免责声明：</strong>
+          个人学习工具，数据汇总自公开新闻报道，风险曲线为算法推演结果，仅供参考，不构成官方食品安全预警。
+        </p>
       </header>
       {snapshot && (
         <div role="status" className={styles.notices}>

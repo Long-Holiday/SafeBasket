@@ -62,6 +62,21 @@ test("全国图不遮挡台湾省和钓鱼岛，切换范围时右下角始终�
   }
 });
 
+test("站点禁止抓取和收录，数据不可用时首屏仍显示免责声明", async ({ page, request }) => {
+  const robots = await request.get("/robots.txt");
+  expect((await robots.text()).trim()).toBe("User-agent: *\nDisallow: /");
+  const meta = await request.get("/data/meta.json");
+  expect(meta.headers()["x-robots-tag"]).toBe("noindex, nofollow");
+  await page.route("**/data/**", (route) => route.abort());
+  await page.goto("/?city=140100");
+  await expect(page.locator('head meta[name="robots"]')).toHaveAttribute("content", "noindex, nofollow");
+  await expect(page.getByRole("heading", { name: "数据没加载出来" })).toBeVisible();
+  const disclaimer = page.getByRole("banner").getByText(
+    "个人学习工具，数据汇总自公开新闻报道，风险曲线为算法推演结果，仅供参考，不构成官方食品安全预警",
+  );
+  await expect(disclaimer).toBeInViewport({ ratio: 1 });
+});
+
 test("全站只访问同源资源且不触发 CSP", async ({ page, baseURL }) => {
   const foreign: string[] = [];
   const errors: string[] = [];
