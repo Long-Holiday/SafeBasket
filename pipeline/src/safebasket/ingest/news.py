@@ -1,74 +1,28 @@
-import base64
-import calendar
-import html
 import ipaddress
 import logging
 import re
 import socket
-from datetime import UTC, datetime
-from functools import partial
+from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
-import feedparser
 import httpx
-from googlenewsdecoder import GoogleDecoder
 
-from safebasket.contracts.event import CST, Article, Source, clean_url
+from safebasket.contracts.event import Article, Source, clean_url
 
-from .throttle import GoogleThrottle
+from .bing import Bing
+from .feed import parse_rss
+from .google import HOST, Google, legacy
 
-RSS = "https://news.google.com/rss/search"
+FETCH_ERRORS = (OSError, httpx.HTTPError, ValueError, TypeError, KeyError, RuntimeError)
 logger = logging.getLogger(__name__)
 
 
-def parse_rss(xml: bytes) -> list[Article]:
-    feed = feedparser.parse(xml)
-    if not feed.version or (feed.bozo and not feed.entries):
-        raise ValueError("Invalid RSS")
-    articles = []
-    for entry in feed.entries:
-        try:
-            published = datetime.fromtimestamp(calendar.timegm(entry["published_parsed"]), UTC)
-            media = entry.get("source", {}).get("title") or "未知媒体"
-            source = Source(
-                media=media, url=entry["link"], published_at=published.astimezone(CST).date()
-            )
-            title = entry["title"].removesuffix(" - " + media)
-            snippet = html.unescape(re.sub("<[^>]*>", " ", entry.get("summary", "")))
-            articles.append(
-                Article(
-                    title=title,
-                    source=source,
-                    timestamp=published,
-                    snippet=" ".join(snippet.split())[:1800],
-                )
-            )
-        except (KeyError, TypeError, ValueError):
-            continue
-    if feed.entries and not articles:
-        raise ValueError("No usable RSS entries")
-    return articles
-
-
-def search(client: httpx.Client, query: str, hours: int) -> bytes:
-    response = client.get(
-        RSS,
-        params={
-            "q": f"{query} when:{hours // 24}d",
-            "hl": "zh-CN",
-            "gl": "CN",
-            "ceid": "CN:zh-Hans",
-        },
-    )
-    response.raise_for_status()
-    return response.content
-
-
 def collect(
-    client: httpx.Client,
-    throttle: GoogleThrottle,
-    queries: dict[str, str],
+    google: Google,
+    bing: Bing,
+    queries: Mapping[str, str],
+    backup: Mapping[str, str],
     hours: int,
     *,
     raw_dir: Path | None = None,
@@ -76,14 +30,20 @@ def collect(
     articles = []
     failures = 0
     for index, (name, query) in enumerate(queries.items()):
-        try:
-            content = throttle.run(partial(search, client, query, hours))
-            articles.extend(parse_rss(content))
+        for search, text, suffix in (
+            (google.search, query, "xml"),
+            (bing.search, backup[name], "bing.xml"),
+        ):
+            try:
+                content = search(text, hours)
+                articles.extend(parse_rss(content))
+            except (ValueError, httpx.HTTPError) as exc:
+                logger.warning("RSS %s (%s) failed: %s", name, suffix, type(exc).__name__)
+                failures += suffix == "xml"
+                continue
             if raw_dir is not None:
-                (raw_dir / f"{index:02d}.xml").write_bytes(content)
-        except (ValueError, httpx.HTTPError) as exc:
-            logger.warning("RSS %s failed: %s", name, type(exc).__name__)
-            failures += 1
+                (raw_dir / f"{index:02d}.{suffix}").write_bytes(content)
+            break
     return articles, failures
 
 
@@ -123,49 +83,47 @@ def download(client: httpx.Client, url: str) -> tuple[str, str]:
     return url, ""
 
 
-def legacy(url: str) -> str | None:
-    token = urlsplit(url).path.split("/")[-1]
-    try:
-        match = re.search(rb"https?://[\x21-\x7e]+", base64.urlsafe_b64decode(token + "==="))
-        if match:
-            return clean_url(match[0].decode("ascii"))
-    except ValueError:
-        pass
-    return None
-
-
 class Reader:
-    def __init__(self, client: httpx.Client, decoder: GoogleDecoder, throttle: GoogleThrottle):
+    def __init__(self, client: httpx.Client, google: Google, bing: Bing):
         self.client = client
-        self.decoder = decoder
-        self.throttle = throttle
-        self.failures = 0
+        self.google = google
+        self.bing = bing
 
-    def decode(self, url: str) -> str:
-        result = self.decoder.decode_google_news_url(url)
-        if not result.get("decoded_url"):
-            raise ValueError(result.get("message"))
-        return clean_url(result["decoded_url"])
+    @property
+    def failures(self) -> int:
+        return self.google.failures
+
+    def read(self, article: Article, media: str, url: str) -> Article:
+        url, text = download(self.client, url)
+        source = Source(media=media, url=url, published_at=article.source.published_at)
+        return article.model_copy(
+            update={"source": source, "body": text if len(text) >= 30 else ""}
+        )
+
+    def reprint(self, article: Article) -> Article | None:
+        try:
+            matches = self.bing.reprints(article)
+        except (ValueError, httpx.HTTPError) as exc:
+            logger.info("Bing lookup failed: %s", type(exc).__name__)
+            return None
+        for match in matches:
+            try:
+                found = self.read(article, match.source.media, match.source.url)
+            except FETCH_ERRORS:
+                continue
+            if found.body:
+                return found
+        return None
 
     def enrich(self, article: Article) -> Article:
         url = article.source.url
         try:
-            if urlsplit(url).hostname == "news.google.com":
-                decoded = legacy(url)
-                if not decoded:
-                    if self.failures >= 5:
-                        return article
-                    self.failures += 1
-                    decoded = self.throttle.run(partial(self.decode, url))
-                    self.failures = 0
-                url = decoded
-            url, text = download(self.client, url)
-            source = Source(
-                media=article.source.media, url=url, published_at=article.source.published_at
-            )
-            return article.model_copy(
-                update={"source": source, "body": text if len(text) >= 30 else ""}
-            )
-        except (OSError, httpx.HTTPError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+            if urlsplit(url).hostname == HOST:
+                direct = legacy(url)
+                if not direct and (found := self.reprint(article)):
+                    return found
+                url = direct or self.google.decode(url)
+            return self.read(article, article.source.media, url)
+        except FETCH_ERRORS as exc:
             logger.info("Using RSS fallback: %s", type(exc).__name__)
             return article

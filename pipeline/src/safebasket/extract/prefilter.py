@@ -1,8 +1,9 @@
 import re
 from datetime import datetime, timedelta
+from typing import Self
 
 import jieba
-from pydantic import Field
+from pydantic import Field, model_validator
 from rapidfuzz.fuzz import token_set_ratio
 
 from safebasket.contracts.event import Article, batch_number
@@ -13,9 +14,18 @@ from .evidence import timeline
 
 class Rules(Contract):
     queries: dict[str, str] = Field(min_length=1)
+    backup: dict[str, str]
     noise: str
     foreign: str
     domestic: str
+
+    @model_validator(mode="after")
+    def paired(self) -> Self:
+        if self.backup.keys() != self.queries.keys():
+            raise ValueError("Every query needs exactly one backup")
+        if any(re.search(r'["()]|\bOR\b', query) for query in self.backup.values()):
+            raise ValueError("Backup queries must be plain keywords")
+        return self
 
 
 def usable(article: Article) -> bool:

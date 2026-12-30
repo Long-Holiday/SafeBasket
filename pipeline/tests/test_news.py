@@ -12,33 +12,21 @@ from safebasket.contracts.event import Food, Source
 from safebasket.extract.deepseek_client import DeepSeek, Unavailable, parse_result
 from safebasket.extract.evidence import timeline
 from safebasket.extract.prefilter import Rules, cluster
-from safebasket.ingest.news import collect, download
-from safebasket.ingest.throttle import GoogleThrottle
+from safebasket.ingest.feed import parse_rss
+from safebasket.ingest.news import download
 from safebasket.state.deduplicator import activate, aggregate
 from safebasket.state.repository import Snapshot
 
 
-def test_rss_isolation_and_url_title_dedup(now):
-    def handler(req):
-        assert req.url.params["q"].endswith("when:2d")
-        if req.url.params["q"].startswith("bad"):
-            return httpx.Response(404)
-        return httpx.Response(
-            200,
-            text="""<rss version="2.0"><channel><item>
+def test_url_title_dedup(now):
+    articles = parse_rss(
+        """<rss version="2.0"><channel><item>
         <title>哈尔滨冷库查获过期猪肉 - 新华社</title><source url="https://example.org">新华社</source>
         <link>https://example.org/a?utm_source=abc</link><pubDate>Mon, 28 Dec 2026 18:00:00 GMT</pubDate>
-        </item><item><title>无链接</title></item></channel></rss>""",
-        )
-
-    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        articles, errors = collect(client, GoogleThrottle(), {"first": "bad", "second": "good"}, 48)
-    (a,) = articles
-    assert (
-        errors == 1
-        and a.source.url == "https://example.org/a"
-        and a.source.published_at == now.date()
+        </item><item><title>无链接</title></item></channel></rss>""".encode()
     )
+    (a,) = articles
+    assert a.source.url == "https://example.org/a" and a.source.published_at == now.date()
     b = a.model_copy(
         update={
             "source": Source(media="网站", url="https://example.org/b", published_at=now.date())

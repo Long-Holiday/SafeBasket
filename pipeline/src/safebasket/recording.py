@@ -10,7 +10,7 @@ from pydantic import AwareDatetime
 from .contracts.event import Article, Incident
 from .contracts.reference import City, Contract, Storage
 from .extract.deepseek_client import InvalidExtraction, Unavailable, parse_result
-from .ingest.news import parse_rss
+from .ingest.feed import parse_rss
 from .state.repository import Snapshot
 
 
@@ -55,7 +55,8 @@ class Replay:
     def __init__(self, path: Path, cities: dict[str, City]):
         self.inputs = Inputs.model_validate_json((path / "inputs.json").read_bytes())
         feeds = sorted((path / "rss").glob("*.xml"))
-        if len(feeds) + self.inputs.failed_feeds != self.inputs.feed_count:
+        primary = [feed for feed in feeds if not feed.name.endswith(".bing.xml")]
+        if len(primary) + self.inputs.failed_feeds != self.inputs.feed_count:
             raise ValueError("Incomplete RSS recording")
         self.articles = [article for feed in feeds for article in parse_rss(feed.read_bytes())]
         self.enriched: dict[str, Enrichment] = {}
