@@ -343,7 +343,12 @@ class Network:
         if origin == NATION.adcode:
             explicit = {d.adcode for d in event.explicit_destinations} & self.cities.keys()
             spill = event_spill_scale(event, self.params)
-            inferred_weight = min(0.85, max(rule.cutoff, rule.diffusion_gain * 0.70 * spill))
+            share = (
+                self.params.export_return_share
+                if event.goods_returned
+                else self.params.foreign_notice_share
+            )
+            inferred_weight = min(0.85, max(rule.cutoff, rule.diffusion_gain * share * spill))
             explicit_weight = max(rule.explicit_floor, min(0.95, rule.explicit_gain * spill))
             return {
                 code: SpreadPath(

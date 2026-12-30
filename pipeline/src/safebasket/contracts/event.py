@@ -157,6 +157,11 @@ class Incident(Finding):
         return self
 
     @property
+    def goods_returned(self) -> bool:
+        text = self.title_concise + self.plain_summary_for_elderly
+        return bool(re.search("退回|退运|退货|转内销|拒绝入境", text))
+
+    @property
     def storages(self) -> set[Storage]:
         return {food.storage for food in self.foods}
 

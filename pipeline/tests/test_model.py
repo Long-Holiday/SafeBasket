@@ -24,7 +24,7 @@ from safebasket.contracts.event import (
     volume_scale,
 )
 from safebasket.contracts.output import TODAY
-from safebasket.contracts.reference import LEVELS, STORAGES, Parameters
+from safebasket.contracts.reference import LEVELS, NATION, STORAGES, Parameters
 from safebasket.extract.evidence import confirmed_no_distribution
 from safebasket.model.calibration import _prepare_terms, _raw_hazards_for_records, as_of_events
 from safebasket.model.graph_diffusion import Network, arrival_probability, bounded_routes
@@ -431,6 +431,45 @@ def test_unreported_cities_follow_shipment_volume_not_press_coverage(report, ref
         assert hits[code][0] > hits["371300"][0]
         assert small[code] < medium[code] < massive[code] < massive["371300"]
         assert massive[code] > 0.4 * massive["371300"]
+
+
+def test_foreign_inspection_notice_ranks_below_returned_goods_and_diseased_pork(report, refs, now):
+    cities, _, params = refs
+
+    def event(title, name, severity, origin, volume=None):
+        return activate(
+            report.model_copy(
+                update={
+                    "title_concise": title,
+                    "plain_summary_for_elderly": title,
+                    "foods": [Food(name=name, mention=name, storage="frozen")],
+                    "hazard_severity": severity,
+                    "supply_chain_level": "L4" if origin == NATION else "L3",
+                    "origin_location": origin,
+                    "explicit_destinations": [],
+                    "is_seized_or_recalled": False,
+                    "involved_volume_kg": volume,
+                }
+            )
+        )
+
+    events = [
+        event("韩国延长中国产冷冻鲍鱼强化检查", "冷冻鲍鱼", 2, NATION),
+        event("韩国退回中国产冷冻扇贝", "冷冻扇贝", 2, NATION),
+        event("哈尔滨病死猪屠宰销售案", "猪肉", 4, cities["230100"].location(), 917_400.0),
+    ]
+    today = {
+        city.adcode: {food: curve.today_score for food, curve in series.items()}
+        for city, series, _ in Forecast(*refs, now.date()).compute(events)
+    }
+    for code in ("110000", "140100"):
+        scores = today[code]
+        assert 0 < scores["冷冻鲍鱼"] < 0.5 * scores["冷冻扇贝"]
+        assert scores["冷冻鲍鱼"] < scores["猪肉"]
+
+    bad = params.model_dump() | {"foreign_notice_share": 0.9}
+    with pytest.raises(ValueError, match="foreign_notice_share"):
+        Parameters.model_validate(bad)
 
 
 def test_arrival_probability_matches_real_cross_city_batches(refs):

@@ -120,6 +120,8 @@ class Parameters(Contract):
     pre_exposure_volume_exp: float = Field(default=0.30, ge=0, le=1.0)
     secondary_redistribution: bool = True
     media_coverage: MediaCoverageParams = Field(default_factory=MediaCoverageParams)
+    export_return_share: Unit = 0.70
+    foreign_notice_share: Unit = 0.25
     shipment_payload_kg: PositiveFloat = 10_000.0
     shipment_clustering: PositiveFloat = 1.0
     persistence: Persistence = Field(default_factory=Persistence)
@@ -138,6 +140,8 @@ class Parameters(Contract):
         spill = [self.severity_spill_multiplier[i] for i in range(1, 6)]
         if not all(a <= b for a, b in zip(spill, spill[1:], strict=False)):
             raise ValueError("severity_spill_multiplier must be non-decreasing from 1 to 5")
+        if self.foreign_notice_share > self.export_return_share:
+            raise ValueError("foreign_notice_share must not exceed export_return_share")
         gains = [self.supply_levels[level].diffusion_gain for level in LEVELS]
         lags = [self.supply_levels[level].dist_lag_days for level in LEVELS]
         if not all(a <= b for a, b in zip(gains, gains[1:], strict=False)):

@@ -16,6 +16,8 @@ flow_radiation_mix: 0.0
 flow_distance_power: 1.5
 diffusion_exponent: 0.62
 spill_volume_exp: 0.35
+export_return_share: 0.70    # 出口货物退运或转内销，可能回流国内
+foreign_notice_share: 0.25   # 仅境外加强检查或通报，无回流证据
 shipment_payload_kg: 10000   # 单车载重，涉案量折算车次
 shipment_clustering: 1.0     # 货物集中于少数客户的程度，由真实跨城批次拟合
 seizure_volume_exp: 0.25
