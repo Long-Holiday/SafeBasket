@@ -3,17 +3,32 @@
 }
 .header > div {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   max-width: var(--page);
   margin: 0 auto;
   padding: 0.4rem var(--gutter);
+  white-space: nowrap;
 }
 .header button {
-  padding: 0 0.8rem;
+  padding: 0 0.4rem;
   border: 0;
   background: none;
   font-weight: 600;
+}
+.tools {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+}
+.repository {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--tap);
+  height: var(--tap);
+  color: inherit;
 }
 .brand {
   display: flex;

@@ -11,6 +11,7 @@ import { recall, remember } from "@/shared/lib/storage";
 import styles from "./App.module.css";
 import { NationSection } from "./NationSection";
 import { notices } from "./notice";
+import { RepositoryLink } from "./RepositoryLink";
 import { ShareButton } from "./ShareButton";
 import { linkTo, recentPlaces, usePlace } from "./usePlace";
 import { riskIn, useReport } from "./useReport";
@@ -88,7 +89,10 @@ export function App() {
             <img src="/icon.svg" alt="" width="32" height="32" />
             安心菜篮
           </p>
-          <LargeText />
+          <div className={styles.tools}>
+            <LargeText />
+            <RepositoryLink />
+          </div>
         </div>
         <p className={styles.disclaimer}>
           <strong>免责声明：</strong>
