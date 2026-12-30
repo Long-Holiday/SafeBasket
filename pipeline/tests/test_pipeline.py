@@ -35,7 +35,8 @@ def test_full_run_offline_replay_and_corrupt_snapshot(tmp_path, now, report, mon
     city = CityRiskPayload.model_validate_json(path.read_bytes())
     assert city.data_version == summary.data_version == meta.data_version
     frozen = city.series["冻猪肉"]
-    assert summary.cities["140100"].today_max_score == frozen.scores[14] > 0
+    top = max(series.scores[14] for series in city.series.values())
+    assert summary.cities["140100"].today_max_score == top >= frozen.scores[14] > 0
     (point,) = frozen.point_explanations[14]
     assert city.events[point.event_id].propagation.relation == "explicit_destination"
     timeline = TimelinePayload.model_validate_json((out / "timeline.json").read_bytes())

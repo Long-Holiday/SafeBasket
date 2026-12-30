@@ -8,7 +8,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import networkx as nx
 import yaml
 from pydantic import BaseModel, TypeAdapter
 
@@ -25,8 +24,9 @@ from .contracts.event import (
     batch_number,
     catalogue,
 )
+from .contracts.freight import FlowKernels, Freight, FreightMatrix
 from .contracts.output import MetaPayload, Status
-from .contracts.reference import NATION, Adcode, City, Edge, Parameters, Text
+from .contracts.reference import NATION, Adcode, City, Parameters, Text
 from .extract.deepseek_client import DeepSeek, InvalidExtraction, Refused, Unavailable
 from .extract.evidence import confirmed_no_distribution
 from .extract.prefilter import Rules, cluster, reviewable, usable
@@ -236,7 +236,7 @@ def gather(
     return reports, status
 
 
-def reference(path: Path) -> tuple[dict[str, City], list[Edge], Parameters]:
+def reference(path: Path) -> tuple[dict[str, City], Freight, Parameters]:
     rows = TypeAdapter(list[City]).validate_json((path / "cities_340.json").read_bytes())
     cities = {c.adcode: c for c in rows}
     if len(cities) != 340 or len(rows) != 340:
@@ -249,16 +249,14 @@ def reference(path: Path) -> tuple[dict[str, City], list[Edge], Parameters]:
             raise ValueError("Unknown city or ambiguous county name")
         for code, group in names.items():
             cities[code].counties = group
-    edges = TypeAdapter(list[Edge]).validate_json((path / "cold_chain_graph.json").read_bytes())
-    graph = nx.DiGraph((e.source, e.target) for e in edges)
-    if (
-        set(graph) != set(cities)
-        or len(edges) != graph.size()
-        or not nx.is_strongly_connected(graph)
-    ):
-        raise ValueError("Inconsistent or disconnected cold chain graph")
+    freight = Freight(
+        matrix=FreightMatrix.model_validate_json((path / "freight_matrix.json").read_bytes()),
+        kernels=TypeAdapter(FlowKernels).validate_json((path / "flow_kernels.json").read_bytes()),
+    )
+    if set(freight.matrix.codes) != set(cities):
+        raise ValueError("Freight matrix and city table differ")
     params = Parameters.model_validate(yaml.safe_load((path / "food_params.yaml").read_bytes()))
-    return cities, edges, params
+    return cities, freight, params
 
 
 def install(stage: Path, destination: Path) -> None:
@@ -304,7 +302,7 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
         or ref in (out, directory)
     ):
         raise ValueError("Use separate output, state and reference directories")
-    cities, edges, params = reference(ref)
+    cities, freight, params = reference(ref)
     replay = Replay(recording, cities, bool(args.reextract)) if recording else None
     if replay:
         now, state = replay.inputs.now, replay.inputs.state
@@ -367,7 +365,7 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
         if args.calibration
         else None
     )
-    forecast = Forecast(cities, edges, params, today, calibration=calibration)
+    forecast = Forecast(cities, freight, params, today, calibration=calibration)
     state.events = aggregate(
         state.events,
         [*reports, *overrides.add_events],
@@ -415,18 +413,18 @@ def _load_records[T: BaseModel](path: Path, model: type[T]) -> list[T]:
 def calibrate_cmd(args: argparse.Namespace) -> str:
     from .model.calibration import fit_calibration, rolling_origin_evaluate
 
-    cities, edges, params = reference(args.ref_dir.resolve())
+    cities, freight, params = reference(args.ref_dir.resolve())
     events = _load_records(args.events, ActiveEvent)
     inspections = _load_records(args.inspections, InspectionRecord)
     logistics = _load_records(args.logistics, LogisticsFlowRecord) if args.logistics else None
     metrics = rolling_origin_evaluate(
-        events, inspections, cities, edges, params, logistics=logistics, folds=args.folds
+        events, inspections, cities, freight, params, logistics=logistics, folds=args.folds
     )
     artifact = fit_calibration(
         events,
         inspections,
         cities,
-        edges,
+        freight,
         params,
         logistics=logistics,
         data_source_note=args.note,
@@ -440,12 +438,12 @@ def calibrate_cmd(args: argparse.Namespace) -> str:
 def backtest_cmd(args: argparse.Namespace) -> str:
     from .model.calibration import rolling_origin_evaluate
 
-    cities, edges, params = reference(args.ref_dir.resolve())
+    cities, freight, params = reference(args.ref_dir.resolve())
     events = _load_records(args.events, ActiveEvent)
     inspections = _load_records(args.inspections, InspectionRecord)
     logistics = _load_records(args.logistics, LogisticsFlowRecord) if args.logistics else None
     metrics = rolling_origin_evaluate(
-        events, inspections, cities, edges, params, logistics=logistics, folds=args.folds
+        events, inspections, cities, freight, params, logistics=logistics, folds=args.folds
     )
     return json.dumps({k: v.model_dump() for k, v in metrics.items()}, indent=2)
 

@@ -21,8 +21,8 @@ def main() -> None:
     event = next((e for e in events if e.event_id == args.event_id), None)
     if not event or not event.is_seized_or_recalled or event.confirmed_no_distribution:
         parser.error("Expected a controlled event with possible distribution")
-    cities, edges, params = reference(ROOT / "data_ref")
-    network = Network(cities, edges, params)
+    cities, freight, params = reference(ROOT / "data_ref")
+    network = Network(cities, freight, params)
     for storage in sorted({food.storage for food in event.foods}):
         paths = network.spread_with_variance(event, storage)
         routes = [path.propagation for path in paths.values()]

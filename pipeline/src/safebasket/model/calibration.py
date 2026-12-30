@@ -14,7 +14,6 @@ from safebasket.contracts.calibration import (
     BaselinePosterior,
     BetaCalibratorParams,
     CalibrationArtifact,
-    EdgeCalibration,
     EvaluationMetrics,
     InspectionRecord,
     LogisticsFlowRecord,
@@ -22,10 +21,13 @@ from safebasket.contracts.calibration import (
     StorageCalibration,
 )
 from safebasket.contracts.event import ActiveEvent, resonance_scale
-from safebasket.contracts.reference import STORAGES, Adcode, City, Edge, Parameters, Storage
+from safebasket.contracts.freight import Freight
+from safebasket.contracts.reference import STORAGES, Adcode, City, Parameters, Storage
 
 from .distribution import ReleaseFlow, release_flows
-from .graph_diffusion import Network, distance_decay
+from .flow_kernel import fit_kernels
+from .freight import FreightCosts
+from .graph_diffusion import Network
 from .impulse_curve import (
     SOFT_CAP_CEILING,
     effective_seizure_half_life,
@@ -172,339 +174,6 @@ def fit_empirical_bayes(
             city_k[r.adcode] += float(r.fail_count)
         result[storage] = _fit_eb_from_counts(prov_n, prov_k, city_n, city_k)
     return result
-
-
-def _estimate_outbound(
-    obs_pairs: dict[tuple[str, str], float],
-    cities: dict[str, City],
-    params: Parameters | None = None,
-    edges: list[Edge] | None = None,
-    storage: Storage | None = None,
-) -> dict[str, float]:
-    total_obs = sum(obs_pairs.values())
-    if total_obs <= 0:
-        return {}
-    o_exp = params.flow_origin_exp if params is not None else 0.25
-    d_exp = params.flow_dest_exp if params is not None else 0.50
-    hub_boost = params.hub_capacity_boost if params is not None else 0.50
-    prov_weight: dict[str, float] = defaultdict(float)
-    prov_out: dict[str, float] = defaultdict(float)
-    if edges is not None and storage is not None and params is not None:
-        km_lookup = {(e.source, e.target): e.km for e in edges}
-        radius = params.storages[storage].cold_chain_radius_km
-        for src, dst in obs_pairs:
-            km = km_lookup.get((src, dst))
-            if km is None:
-                continue
-            c_src, c_dst = cities[src], cities[dst]
-            hi = 1.0 + hub_boost if c_src.hub else 1.0
-            pi = float(c_src.population or 5_000_000) / 5_000_000.0
-            pj = float(c_dst.population or 5_000_000) / 5_000_000.0
-            prov_weight[src[:2]] += (
-                hi
-                * (pi**o_exp)
-                * (pj**d_exp)
-                * distance_decay(km, radius, params.flow_distance_power)
-            )
-    if not prov_weight:
-        for code in {src for src, _ in obs_pairs}:
-            city = cities[code]
-            pop = float(city.population or 5_000_000)
-            hi = 1.0 + hub_boost if city.hub else 1.0
-            prov_weight[code[:2]] += hi * ((pop / 5_000_000.0) ** o_exp)
-    for (src, _), vol in obs_pairs.items():
-        prov_out[src[:2]] += vol
-    total_weight = sum(prov_weight.values())
-    if total_weight <= 0 or not prov_out:
-        return {}
-    prior_mass = 0.25 * total_obs / max(1, len(prov_out))
-    overrides: dict[str, float] = {}
-    for prov, vol in sorted(prov_out.items()):
-        if prov_weight[prov] <= 0:
-            continue
-        expected = total_obs * (prov_weight[prov] / total_weight)
-        ratio = (vol + prior_mass) / (expected + prior_mass)
-        overrides[prov] = round(min(1.6, max(0.5, ratio)), 4)
-    return overrides
-
-
-def _weighted_kl(
-    pred_matrix: Vector,
-    obs_by_origin: dict[int, list[tuple[int, float]]],
-    eps: float = 1e-8,
-) -> float:
-    total_kl = 0.0
-    total_vol = 0.0
-    for i, targets in obs_by_origin.items():
-        vol_sum = sum(v for _, v in targets)
-        if vol_sum <= 0:
-            continue
-        p_row = pred_matrix[i]
-        p_sum = float(p_row.sum())
-        if p_sum <= 0:
-            total_kl += vol_sum * math.log(1.0 / eps)
-            total_vol += vol_sum
-            continue
-        for j, vol in targets:
-            obs_share = vol / vol_sum
-            pred_share = max(eps, float(p_row[j]) / p_sum)
-            total_kl += vol * math.log(max(eps, obs_share) / pred_share)
-        total_vol += vol_sum
-    return total_kl / max(total_vol, 1e-12)
-
-
-def _prior_flow_matrix(
-    storage: Storage,
-    cities: dict[str, City],
-    edges: list[Edge],
-    params: Parameters,
-    outbound: dict[str, float],
-    mix: float,
-    radius_scale: float,
-    base_net: Network,
-) -> Vector:
-    codes = base_net.codes
-    index = base_net.index
-    n = len(codes)
-    radius = params.storages[storage].cold_chain_radius_km * radius_scale
-    o_exp = params.flow_origin_exp
-    d_exp = params.flow_dest_exp
-    hub_boost = params.hub_capacity_boost
-    f_grav = np.zeros((n, n), dtype=np.float64)
-    edge_pairs: list[tuple[int, int]] = []
-    dist_power = params.flow_distance_power
-    for e in edges:
-        i, j = index[e.source], index[e.target]
-        edge_pairs.append((i, j))
-        alpha = outbound.get(e.source[:2], 1.0)
-        hi = 1.0 + hub_boost if base_net.is_hub[i] else 1.0
-        pi = base_net.pops[i] / 5_000_000.0
-        pj = base_net.pops[j] / 5_000_000.0
-        f_grav[i, j] = (
-            alpha * hi * (pi**o_exp) * (pj**d_exp) * distance_decay(e.km, radius, dist_power)
-        )
-
-    g_sum = float(f_grav.sum())
-    f_prior = f_grav / g_sum if g_sum > 0 else f_grav
-    if mix > 0:
-        _, s_mat = base_net._pair_distances()
-        f_rad = np.zeros((n, n), dtype=np.float64)
-        for i, j in edge_pairs:
-            alpha = outbound.get(codes[i][:2], 1.0)
-            pi, pj, sij = base_net.pops[i], base_net.pops[j], s_mat[i, j]
-            denom = (pi + sij) * (pi + pj + sij)
-            f_rad[i, j] = alpha * (pi * pj) / denom if denom > 0 else 0.0
-        r_sum = float(f_rad.sum())
-        if r_sum > 0:
-            f_prior = (1.0 - mix) * f_prior + mix * (f_rad / r_sum)
-    return f_prior
-
-
-def _outbound_reach_matrix(f_prior: Vector, eta: Vector, max_hops: int = 4) -> Vector:
-    row_sum = f_prior.sum(axis=1, keepdims=True)
-    p = np.divide(f_prior, row_sum, out=np.zeros_like(f_prior), where=row_sum > 0)
-    reach = p.copy()
-    cur = p.copy()
-    for _ in range(max_hops - 1):
-        cur = (cur * eta[None, :]) @ p
-        np.fill_diagonal(cur, 0.0)
-        reach += cur
-    return reach
-
-
-def _score_flow_candidate(
-    storage: Storage,
-    cities: dict[str, City],
-    edges: list[Edge],
-    params: Parameters,
-    base_net: Network,
-    obs_pairs: dict[tuple[str, str], float],
-    obs_by_origin: dict[int, list[tuple[int, float]]],
-    origin_folds: list[set[int]],
-    overrides: dict[str, float],
-    mix: float,
-    r_scale: float,
-    use_multihop: bool = False,
-) -> float:
-    def pred_mat(mat: Vector) -> Vector:
-        return _outbound_reach_matrix(mat, base_net.eta) if use_multihop else mat
-
-    if not origin_folds:
-        mat = _prior_flow_matrix(storage, cities, edges, params, overrides, mix, r_scale, base_net)
-        return _weighted_kl(pred_mat(mat), obs_by_origin)
-    fold_kl = 0.0
-    for holdout in origin_folds:
-        train_pairs = {
-            (s, d): v for (s, d), v in obs_pairs.items() if base_net.index[s] not in holdout
-        }
-        fold_out = _estimate_outbound(train_pairs, cities, params, edges, storage)
-        mat = _prior_flow_matrix(storage, cities, edges, params, fold_out, mix, r_scale, base_net)
-        test_obs = {i: obs_by_origin[i] for i in holdout}
-        fold_kl += _weighted_kl(pred_mat(mat), test_obs)
-    return fold_kl / len(origin_folds)
-
-
-def calibrate_logistics(
-    logistics: list[LogisticsFlowRecord],
-    cities: dict[str, City],
-    edges: list[Edge],
-    params: Parameters,
-) -> tuple[
-    dict[Storage, tuple[float, float, float]],
-    list[EdgeCalibration],
-    dict[Storage, dict[str, float]],
-]:
-    agg_vol: dict[tuple[Storage, str, str], float] = defaultdict(float)
-    agg_days_num: dict[tuple[Storage, str, str], float] = defaultdict(float)
-    agg_days_den: dict[tuple[Storage, str, str], float] = defaultdict(float)
-    for rec in logistics:
-        if rec.origin_adcode not in cities or rec.target_adcode not in cities:
-            continue
-        key = (rec.storage, rec.origin_adcode, rec.target_adcode)
-        agg_vol[key] += rec.volume_tons
-        if rec.mean_transit_days is not None:
-            agg_days_num[key] += rec.mean_transit_days * rec.volume_tons
-            agg_days_den[key] += rec.volume_tons
-
-    edge_cals: list[EdgeCalibration] = []
-    for key in sorted(agg_vol):
-        storage, src, dst = key
-        mean_d = agg_days_num[key] / agg_days_den[key] if agg_days_den[key] > 0 else None
-        edge_cals.append(
-            EdgeCalibration(
-                source=src,
-                target=dst,
-                storage=storage,
-                observed_tons=agg_vol[key],
-                mean_transit_days=mean_d,
-            )
-        )
-
-    edge_set = {(e.source, e.target) for e in edges}
-    base_net = Network(cities, edges, params)
-    hyper: dict[Storage, tuple[float, float, float]] = {}
-    outbound_overrides: dict[Storage, dict[str, float]] = {}
-    mix_grid = (0.0, 0.25, 0.5, 0.75, 1.0)
-    radius_grid = (0.5, 0.75, 1.0, 1.35, 1.8)
-
-    for storage in STORAGES:
-        obs_pairs = {(src, dst): vol for (f, src, dst), vol in agg_vol.items() if f == storage}
-        if not obs_pairs:
-            hyper[storage] = (params.flow_radiation_mix, 1.0, 500.0)
-            continue
-
-        total_obs_vol = sum(obs_pairs.values())
-        direct_vol = sum(v for pair, v in obs_pairs.items() if pair in edge_set)
-        use_multihop = (direct_vol / total_obs_vol) < 0.80 if total_obs_vol > 0 else False
-
-        overrides = _estimate_outbound(obs_pairs, cities, params, edges, storage)
-        if overrides:
-            outbound_overrides[storage] = overrides
-
-        obs_by_origin: dict[int, list[tuple[int, float]]] = defaultdict(list)
-        for (src, dst), vol in obs_pairs.items():
-            obs_by_origin[base_net.index[src]].append((base_net.index[dst], vol))
-
-        origins = sorted(obs_by_origin)
-        n_folds = min(3, len(origins))
-        if n_folds >= 2:
-            origin_folds = [set(map(int, arr)) for arr in np.array_split(origins, n_folds)]
-        else:
-            origin_folds = []
-
-        best_score = math.inf
-        best_mix = params.flow_radiation_mix
-        best_radius = 1.0
-        for mix in mix_grid:
-            for r_scale in radius_grid:
-                score = _score_flow_candidate(
-                    storage,
-                    cities,
-                    edges,
-                    params,
-                    base_net,
-                    obs_pairs,
-                    obs_by_origin,
-                    origin_folds,
-                    overrides,
-                    mix,
-                    r_scale,
-                    use_multihop=use_multihop,
-                )
-                if score < best_score - 1e-9:
-                    best_score = score
-                    best_mix = mix
-                    best_radius = r_scale
-
-        fine_mixes = sorted(
-            {min(1.0, max(0.0, round(best_mix + d, 4))) for d in (-0.16, -0.08, 0.0, 0.08, 0.16)}
-        )
-        fine_radii = sorted(
-            {min(4.0, max(0.25, round(best_radius * m, 4))) for m in (0.85, 0.92, 1.0, 1.08, 1.15)}
-        )
-        for mix in fine_mixes:
-            for r_scale in fine_radii:
-                if mix == best_mix and r_scale == best_radius:
-                    continue
-                score = _score_flow_candidate(
-                    storage,
-                    cities,
-                    edges,
-                    params,
-                    base_net,
-                    obs_pairs,
-                    obs_by_origin,
-                    origin_folds,
-                    overrides,
-                    mix,
-                    r_scale,
-                    use_multihop=use_multihop,
-                )
-                if score < best_score - 1e-9:
-                    best_score = score
-                    best_mix = mix
-                    best_radius = r_scale
-
-        min_prior = max(500.0, float(len(edges)))
-        base_tons = max(min_prior, total_obs_vol)
-        prior_grid = (base_tons, 2.0 * base_tons, 8.0 * base_tons, 32.0 * base_tons)
-        best_prior_tons = base_tons
-        sorted_edges = sorted(obs_pairs.items())
-        if len(sorted_edges) >= 4:
-            best_mat = _prior_flow_matrix(
-                storage, cities, edges, params, overrides, best_mix, best_radius, base_net
-            )
-            e_folds = min(3, len(sorted_edges))
-            edge_splits = [
-                set(map(int, arr)) for arr in np.array_split(range(len(sorted_edges)), e_folds)
-            ]
-            best_p_score = math.inf
-            for p_tons in prior_grid:
-                p_kl = 0.0
-                for hold_idx in edge_splits:
-                    fused = p_tons * best_mat.copy()
-                    test_by_dest: dict[int, list[tuple[int, float]]] = defaultdict(list)
-                    test_by_origin: dict[int, list[tuple[int, float]]] = defaultdict(list)
-                    for idx_e, ((src, dst), vol) in enumerate(sorted_edges):
-                        i, j = base_net.index[src], base_net.index[dst]
-                        if idx_e in hold_idx:
-                            test_by_dest[j].append((i, vol))
-                            test_by_origin[i].append((j, vol))
-                        else:
-                            fused[i, j] += vol
-                    if use_multihop:
-                        p_kl += _weighted_kl(
-                            _outbound_reach_matrix(fused, base_net.eta), test_by_origin
-                        )
-                    else:
-                        p_kl += _weighted_kl(fused.T, test_by_dest)
-                avg_kl = p_kl / len(edge_splits)
-                if avg_kl < best_p_score - 1e-9:
-                    best_p_score = avg_kl
-                    best_prior_tons = p_tons
-
-        hyper[storage] = (best_mix, best_radius, best_prior_tons)
-    return hyper, edge_cals, outbound_overrides
 
 
 def fit_beta_calibration(raw_probs: Vector, samples: Vector, fails: Vector) -> BetaCalibratorParams:
@@ -1402,11 +1071,8 @@ def _fit_single_storage(
         event_hazard_scale=h_scale,
         event_hazard_power=h_power,
         media_hazard_weight=media_w,
-        radius_scale=base_fit.radius_scale,
         shelf_scale=shelf_scale,
         seizure_scale=seizure_scale,
-        flow_radiation_mix=base_fit.flow_radiation_mix,
-        logistics_prior_tons=base_fit.logistics_prior_tons,
         seasonal=SeasonalHarmonic(sin1=sin1, cos1=cos1),
         beta_map=beta_map,
         province_baselines=cur_eb.province_baselines,
@@ -1418,7 +1084,7 @@ def fit_calibration(
     events: list[ActiveEvent],
     inspections: list[InspectionRecord],
     cities: dict[str, City],
-    edges: list[Edge],
+    freight: Freight,
     params: Parameters,
     logistics: list[LogisticsFlowRecord] | None = None,
     fitted_at: date | None = None,
@@ -1428,36 +1094,23 @@ def fit_calibration(
         raise ValueError("Cannot calibrate without inspection records")
     fit_date = fitted_at or max(r.inspection_date for r in inspections)
 
-    if logistics:
-        log_hyper, edge_cals, out_overrides = calibrate_logistics(logistics, cities, edges, params)
-    else:
-        log_hyper = {f: (params.flow_radiation_mix, 1.0, 500.0) for f in STORAGES}
-        edge_cals = []
-        out_overrides = {}
-
+    kernels = (
+        fit_kernels(logistics, cities, FreightCosts(freight.matrix, params))
+        if logistics
+        else freight.kernels
+    )
     eb = fit_empirical_bayes(inspections, cities)
     prelim_fits: dict[Storage, StorageCalibration] = {}
     for storage in STORAGES:
         p_nat, k_nat, k_prov, p_posts, c_posts = eb[storage]
-        mix, r_scale, p_tons = log_hyper[storage]
         prelim_fits[storage] = StorageCalibration(
             national_rate=p_nat,
             province_strength=k_nat,
             city_strength=k_prov,
-            radius_scale=r_scale,
-            flow_radiation_mix=mix,
-            logistics_prior_tons=p_tons,
             province_baselines=p_posts,
             city_baselines=c_posts,
         )
-    prelim_art = CalibrationArtifact(
-        fitted_at=fit_date,
-        data_source_note=data_source_note,
-        storages=prelim_fits,
-        logistics_edges=edge_cals,
-        outbound_overrides=out_overrides,
-    )
-    network = Network(cities, edges, params, prelim_art)
+    network = Network(cities, freight, params, kernels)
 
     final_fits: dict[Storage, StorageCalibration] = {}
     for storage in STORAGES:
@@ -1473,8 +1126,7 @@ def fit_calibration(
         fitted_at=fit_date,
         data_source_note=data_source_note,
         storages=final_fits,
-        logistics_edges=edge_cals,
-        outbound_overrides=out_overrides,
+        kernels=kernels,
     )
 
 
@@ -1482,12 +1134,12 @@ def _predict_inspections(
     records: list[InspectionRecord],
     events: list[ActiveEvent],
     cities: dict[str, City],
-    edges: list[Edge],
+    freight: Freight,
     params: Parameters,
     cal: CalibrationArtifact,
     use_events: bool,
 ) -> Vector:
-    net = Network(cities, edges, params, cal) if use_events else None
+    net = Network(cities, freight, params, cal.kernels) if use_events else None
     preds = np.zeros(len(records), dtype=np.float64)
     by_storage: dict[Storage, list[int]] = defaultdict(list)
     for idx, r in enumerate(records):
@@ -1526,10 +1178,10 @@ def _predict_uncalibrated_physics(
     train_insp: list[InspectionRecord],
     events: list[ActiveEvent],
     cities: dict[str, City],
-    edges: list[Edge],
+    freight: Freight,
     params: Parameters,
 ) -> Vector:
-    net = Network(cities, edges, params)
+    net = Network(cities, freight, params)
     by_storage: dict[Storage, list[int]] = defaultdict(list)
     for idx, r in enumerate(records):
         by_storage[r.storage].append(idx)
@@ -1560,7 +1212,7 @@ def rolling_origin_evaluate(
     events: list[ActiveEvent],
     inspections: list[InspectionRecord],
     cities: dict[str, City],
-    edges: list[Edge],
+    freight: Freight,
     params: Parameters,
     logistics: list[LogisticsFlowRecord] | None = None,
     folds: int = 4,
@@ -1594,9 +1246,11 @@ def rolling_origin_evaluate(
             train_events,
             train_insp,
             cities,
-            edges,
+            freight,
             params,
-            logistics=logistics,
+            logistics=[
+                r for r in logistics or [] if r.observed_date is None or r.observed_date <= cutoff
+            ],
             fitted_at=cutoff,
             data_source_note="rolling_origin_fold",
         )
@@ -1618,10 +1272,14 @@ def rolling_origin_evaluate(
             }
         )
         p_eb = _predict_inspections(
-            test_insp, events, cities, edges, params, raw_eb_cal, use_events=False
+            test_insp, events, cities, freight, params, raw_eb_cal, use_events=False
         )
-        p_phys = _predict_uncalibrated_physics(test_insp, train_insp, events, cities, edges, params)
-        p_cal = _predict_inspections(test_insp, events, cities, edges, params, cal, use_events=True)
+        p_phys = _predict_uncalibrated_physics(
+            test_insp, train_insp, events, cities, freight, params
+        )
+        p_cal = _predict_inspections(
+            test_insp, events, cities, freight, params, cal, use_events=True
+        )
         for r, pe, pp, pc in zip(test_insp, p_eb, p_phys, p_cal, strict=True):
             all_n.append(r.sample_count)
             all_k.append(r.fail_count)

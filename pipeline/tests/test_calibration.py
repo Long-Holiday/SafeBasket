@@ -16,18 +16,16 @@ from safebasket.contracts.calibration import (
 from safebasket.contracts.event import ActiveEvent, Food, Report, Source
 from safebasket.contracts.output import CityRiskPayload, MetaPayload
 from safebasket.model.calibration import (
-    _estimate_outbound,
     _fit_weighted_eb,
-    _prior_flow_matrix,
-    _weighted_kl,
     as_of_events,
-    calibrate_logistics,
     evaluate_predictions,
     fit_beta_calibration,
     fit_calibration,
     fit_empirical_bayes,
     rolling_origin_evaluate,
 )
+from safebasket.model.flow_kernel import fit_kernels, source_shares
+from safebasket.model.freight import FreightCosts
 from safebasket.model.graph_diffusion import Network
 from safebasket.model.impulse_curve import impulse
 from safebasket.model.risk_fusion import Impact, beta_calibrate, lookup_baseline, series_for
@@ -192,53 +190,33 @@ def test_empirical_bayes_shrinks_small_samples_more_than_large_samples(refs):
 
 
 def test_logistics_calibration_and_end_to_end_cli(tmp_path, refs, monkeypatch):
-    cities, edges, params = refs
+    cities, freight, params = refs
     rng = np.random.default_rng(7)
     start = date(2026, 1, 1)
     hubs = ["230100", "410100", "370100", "110000"]
 
-    base_net = Network(cities, edges, params)
-    true_mat = _prior_flow_matrix(
-        "frozen", cities, edges, params, {"23": 1.5, "41": 1.4}, 0.75, 1.35, base_net
-    )
-    flows: list[LogisticsFlowRecord] = []
-    obs_by_origin: dict[int, list[tuple[int, float]]] = {}
-    for e in edges:
-        if e.source in hubs:
-            i, j = base_net.index[e.source], base_net.index[e.target]
-            vol = float(true_mat[i, j] * 50_000.0)
-            if vol >= 5.0:
-                flows.append(
-                    LogisticsFlowRecord(
-                        origin_adcode=e.source,
-                        target_adcode=e.target,
-                        storage="frozen",
-                        volume_tons=round(vol, 2),
-                        mean_transit_days=e.days,
-                    )
-                )
-                obs_by_origin.setdefault(i, []).append((j, vol))
-
-    hyper, _, out_over = calibrate_logistics(flows, cities, edges, params)
-    mix, r_scale, _ = hyper["frozen"]
-    kl_before = _weighted_kl(
-        _prior_flow_matrix("frozen", cities, edges, params, {}, 0.0, 1.0, base_net),
-        obs_by_origin,
-    )
-    kl_after = _weighted_kl(
-        _prior_flow_matrix(
-            "frozen",
-            cities,
-            edges,
-            params,
-            out_over.get("frozen", {}),
-            mix,
-            r_scale,
-            base_net,
-        ),
-        obs_by_origin,
-    )
-    assert kl_after < kl_before
+    truth = refs[1].kernels["frozen"].model_copy(update={"cost_elasticity": 2.4, "home_bias": 0.5})
+    costs = FreightCosts(freight.matrix, params)
+    haul = costs.haul("frozen")
+    shares = source_shares(truth, haul.cost, costs.codes)
+    flows = [
+        LogisticsFlowRecord(
+            origin_adcode=costs.codes[i],
+            target_adcode=costs.codes[j],
+            storage="frozen",
+            volume_tons=float(count),
+            mean_transit_days=1.5 * float(haul.days[i, j]),
+        )
+        for j in range(0, len(costs.codes), 8)
+        for i, count in enumerate(rng.multinomial(400, shares[:, j]))
+        if count
+    ]
+    fitted = fit_kernels(flows, cities, costs)
+    assert fitted["frozen"].cost_elasticity == pytest.approx(2.4, abs=0.25)
+    assert fitted["frozen"].home_bias == pytest.approx(0.5, abs=0.25)
+    assert fitted["frozen"].transit_scale == pytest.approx(1.5, abs=0.05)
+    assert fitted["ambient"].transit_scale == 1.0
+    assert fitted["ambient"].log_supply.keys() == cities.keys()
 
     events: list[ActiveEvent] = []
     for i in range(12):
@@ -284,7 +262,7 @@ def test_logistics_calibration_and_end_to_end_cli(tmp_path, refs, monkeypatch):
                 )
             )
 
-    metrics = rolling_origin_evaluate(events, inspections, cities, edges, params, flows, folds=3)
+    metrics = rolling_origin_evaluate(events, inspections, cities, freight, params, flows, folds=3)
     cal = metrics["calibrated_model"]
     phys = metrics["uncalibrated_physics"]
     assert cal.brier_skill_score > 0.0
@@ -335,7 +313,7 @@ def test_logistics_calibration_and_end_to_end_cli(tmp_path, refs, monkeypatch):
         )
     )
     assert art_path.exists()
-    direct_cal = fit_calibration(events, inspections, cities, edges, params, flows)
+    direct_cal = fit_calibration(events, inspections, cities, freight, params, flows)
     assert direct_cal.storages["frozen"].event_hazard_scale > 0
 
     out_dir = tmp_path / "out"
@@ -365,7 +343,7 @@ def test_logistics_calibration_and_end_to_end_cli(tmp_path, refs, monkeypatch):
 
 
 def test_em_deconvolves_hub_baseline_under_outbreak_contamination(refs):
-    cities, edges, params = refs
+    cities, freight, params = refs
     rng = np.random.default_rng(19)
     start = date(2026, 1, 1)
     hubs = ["230100", "410100", "370100"]
@@ -397,7 +375,7 @@ def test_em_deconvolves_hub_baseline_under_outbreak_contamination(refs):
         )
         for i in range(18)
     ]
-    net = Network(cities, edges, params)
+    net = Network(cities, freight, params)
     spreads = {e.event_id: net.spread_with_variance(e, "frozen") for e in events}
     inspections: list[InspectionRecord] = []
     sample_cities = [*hubs, "140300", "211000", "330200"]
@@ -431,7 +409,7 @@ def test_em_deconvolves_hub_baseline_under_outbreak_contamination(refs):
                 )
             )
     raw_eb = fit_empirical_bayes(inspections, cities)["frozen"][4]
-    cal = fit_calibration(events, inspections, cities, edges, params).storages["frozen"]
+    cal = fit_calibration(events, inspections, cities, freight, params).storages["frozen"]
     for hub in hubs:
         raw_err = abs(raw_eb[hub].mean - 0.015)
         em_err = abs(cal.city_baselines[hub].mean - 0.015)
@@ -439,25 +417,8 @@ def test_em_deconvolves_hub_baseline_under_outbreak_contamination(refs):
         assert cal.city_baselines[hub].mean < 0.045
 
 
-def test_estimate_outbound_avoids_population_and_unobserved_bias(refs):
-    cities, edges, params = refs
-    origins = ["230100", "410100", "440100", "110000"]
-    true_mult = {"23": 1.5, "41": 1.0, "44": 1.0, "11": 1.0}
-    net = Network(cities, edges, params)
-    mat = _prior_flow_matrix("frozen", cities, edges, params, true_mult, 0.0, 1.0, net)
-    obs_pairs = {
-        (e.source, e.target): float(mat[net.index[e.source], net.index[e.target]] * 100_000.0)
-        for e in edges
-        if e.source in origins
-    }
-    est = _estimate_outbound(obs_pairs, cities, params, edges, "frozen")
-    assert est["23"] > est["44"] and est["23"] > est["11"]
-    for neutral in ("41", "44", "11"):
-        assert 0.80 <= est[neutral] <= 1.05
-
-
 def test_media_coverage_calibration_improves_oos_predictions(refs):
-    cities, edges, params = refs
+    cities, freight, params = refs
     rng = np.random.default_rng(77)
     hubs = ["230100", "410100", "370100", "110000"]
     start = date(2026, 1, 1)
@@ -511,7 +472,7 @@ def test_media_coverage_calibration_improves_oos_predictions(refs):
                 )
             )
         )
-    net = Network(cities, edges, params)
+    net = Network(cities, freight, params)
     spreads = {e.event_id: net.spread_with_variance(e, "frozen") for e in events}
     inspections: list[InspectionRecord] = []
     for w in range(30):
@@ -544,10 +505,10 @@ def test_media_coverage_calibration_improves_oos_predictions(refs):
                     fail_count=int(rng.binomial(50, p)),
                 )
             )
-    m_with = rolling_origin_evaluate(events, inspections, cities, edges, params, folds=3)[
+    m_with = rolling_origin_evaluate(events, inspections, cities, freight, params, folds=3)[
         "calibrated_model"
     ]
-    m_no = rolling_origin_evaluate(neutral, inspections, cities, edges, params, folds=3)[
+    m_no = rolling_origin_evaluate(neutral, inspections, cities, freight, params, folds=3)[
         "calibrated_model"
     ]
     assert m_with.log_loss < m_no.log_loss
@@ -555,16 +516,16 @@ def test_media_coverage_calibration_improves_oos_predictions(refs):
 
 
 def test_secondary_redistribution_toggle_suppresses_l2_spill(refs, report):
-    cities, edges, params = refs
+    cities, freight, params = refs
     report.supply_chain_level = "L3"
     report.origin_location = cities["230100"].location()
     report.explicit_destinations = [cities["371300"].location()]
     report.foods = [Food(name="冻猪肉", mention="冻猪肉", storage="frozen")]
     event = activate(report)
 
-    with_sec = Network(cities, edges, params).spread(event, "frozen")
+    with_sec = Network(cities, freight, params).spread(event, "frozen")
     no_sec_params = params.model_copy(update={"secondary_redistribution": False})
-    without_sec = Network(cities, edges, no_sec_params).spread(event, "frozen")
+    without_sec = Network(cities, freight, no_sec_params).spread(event, "frozen")
     assert set(without_sec) <= set(with_sec)
     assert len(with_sec) > len(without_sec) or any(
         with_sec[c].transfer_weight > without_sec[c].transfer_weight
@@ -626,11 +587,11 @@ def test_real_inspection_dataset_integrity_and_benchmark(refs):
     scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
-    from benchmark_risk_model import _legacy_parameters, _record_hazards, load_real_dataset
+    from benchmark_risk_model import _record_hazards, load_real_dataset
 
     from safebasket.cli import ROOT
 
-    cities, edges, current_params = refs
+    cities, freight, params = refs
     dataset_dir = ROOT / "data_ref/real_inspections"
     events, inspections, logistics, manifest = load_real_dataset(dataset_dir)
 
@@ -643,20 +604,12 @@ def test_real_inspection_dataset_integrity_and_benchmark(refs):
     assert all(r.adcode in cities for r in inspections)
     assert all(e.origin_location.adcode in cities for e in events)
 
-    legacy_params = _legacy_parameters(current_params)
-    assert legacy_params.secondary_redistribution is False
-    assert legacy_params.pre_exposure_gain == 0.0
-    assert legacy_params.diffusion_exponent == 1.0
-
-    sample_recs = inspections[-60:]
-    h_leg = _record_hazards(sample_recs, events, cities, edges, legacy_params)
-    h_cur = _record_hazards(sample_recs, events, cities, edges, current_params)
-    assert int(((h_leg > 0.0) | (h_cur > 0.0)).sum()) > 0
-    assert np.all(np.isfinite(h_leg)) and np.all(np.isfinite(h_cur))
+    hazards = _record_hazards(inspections[-60:], events, cities, freight, params)
+    assert (hazards > 0.0).any() and np.isfinite(hazards).all()
 
 
 def test_null_signal_shrinks_event_hazard_to_zero_and_guards_partial_year_seasonality(refs):
-    cities, edges, params = refs
+    cities, freight, params = refs
     start = date(2026, 3, 1)
     events = [
         activate(
@@ -699,71 +652,6 @@ def test_null_signal_shrinks_event_hazard_to_zero_and_guards_partial_year_season
                     fail_count=fails,
                 )
             )
-    cal = fit_calibration(events, inspections, cities, edges, params).storages["frozen"]
+    cal = fit_calibration(events, inspections, cities, freight, params).storages["frozen"]
     assert cal.event_hazard_scale < 1e-4
     assert cal.seasonal.sin1 == 0.0 and cal.seasonal.cos1 == 0.0
-
-
-def test_real_od_powerlaw_gravity_beats_legacy_multihop_kl(refs):
-    import sys
-    from collections import defaultdict
-    from pathlib import Path
-
-    scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    from benchmark_risk_model import _legacy_parameters, load_real_dataset
-
-    from safebasket.cli import ROOT
-    from safebasket.model.calibration import _outbound_reach_matrix
-
-    cities, edges, current_params = refs
-    legacy_params = _legacy_parameters(current_params)
-    _, _, logistics, _ = load_real_dataset(ROOT / "data_ref/real_inspections")
-
-    cur_net = Network(cities, edges, current_params)
-    leg_net = Network(cities, edges, legacy_params)
-    tot_vol = 0.0
-    cur_num = 0.0
-    leg_num = 0.0
-    for storage in ("chilled", "frozen", "perishable", "durable", "live", "ambient"):
-        obs_by_origin: dict[int, list[tuple[int, float]]] = defaultdict(list)
-        s_vol = 0.0
-        for rec in logistics:
-            if (
-                rec.storage == storage
-                and rec.origin_adcode in cities
-                and rec.target_adcode in cities
-            ):
-                obs_by_origin[cur_net.index[rec.origin_adcode]].append(
-                    (cur_net.index[rec.target_adcode], rec.volume_tons)
-                )
-                s_vol += rec.volume_tons
-        if s_vol <= 0.0:
-            continue
-        cur_mat = _prior_flow_matrix(
-            storage,
-            cities,
-            edges,
-            current_params,
-            {},
-            current_params.flow_radiation_mix,
-            1.0,
-            cur_net,
-        )
-        leg_mat = _prior_flow_matrix(
-            storage,
-            cities,
-            edges,
-            legacy_params,
-            {},
-            legacy_params.flow_radiation_mix,
-            1.0,
-            leg_net,
-        )
-        cur_num += s_vol * _weighted_kl(_outbound_reach_matrix(cur_mat, cur_net.eta), obs_by_origin)
-        leg_num += s_vol * _weighted_kl(_outbound_reach_matrix(leg_mat, leg_net.eta), obs_by_origin)
-        tot_vol += s_vol
-
-    assert tot_vol > 0.0
-    assert (cur_num / tot_vol) < (leg_num / tot_vol) - 0.2

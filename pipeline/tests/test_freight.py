@@ -1,0 +1,184 @@
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from safebasket.contracts.calibration import LogisticsFlowRecord
+from safebasket.contracts.freight import FreightMatrix
+from safebasket.contracts.output import Propagation
+from safebasket.contracts.reference import STORAGES
+from safebasket.model.flow_kernel import (
+    fit_kernels,
+    mean_log_share,
+    observed_batches,
+    source_shares,
+)
+from safebasket.model.freight import FreightCosts
+from safebasket.model.graph_diffusion import (
+    Network,
+    SpreadPath,
+    arrival_probability,
+    merge_arrivals,
+)
+
+REF = Path(__file__).parents[2] / "data_ref"
+
+
+@pytest.fixture(scope="module")
+def batches():
+    lines = (REF / "real_inspections/logistics.jsonl").read_text(encoding="utf-8").splitlines()
+    return [LogisticsFlowRecord.model_validate_json(line) for line in lines]
+
+
+def test_every_city_pair_has_a_metric_road_path(refs):
+    costs = FreightCosts(refs[1].matrix, refs[2])
+    km = costs.km
+    assert km.shape == (340, 340) and np.isfinite(km).all()
+    for k in range(len(km)):
+        assert (km <= km[:, [k]] + km[[k], :] + 0.5).all()
+    speed = km / np.maximum(costs.road_hours, 1e-9)
+    assert speed[~np.eye(340, dtype=bool)].max() < 80
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "km", "hours"),
+    [
+        ("210200", "370600", (150, 200), (12, 20)),
+        ("370600", "371000", (60, 170), (4, 8)),
+        ("460100", "440800", (150, 200), (9, 14)),
+        ("429004", "420100", (80, 170), (4, 8)),
+    ],
+)
+def test_known_source_defects_are_repaired(refs, a, b, km, hours):
+    costs = FreightCosts(refs[1].matrix, refs[2])
+    i, j = costs.codes.index(a), costs.codes.index(b)
+    assert km[0] <= costs.km[i, j] <= km[1]
+    assert hours[0] <= costs.road_hours[i, j] <= hours[1]
+
+
+def test_incomplete_freight_table_is_rejected(refs):
+    data = refs[1].matrix.model_dump()
+    data["rail_cost"] = data["rail_cost"][:-1]
+    with pytest.raises(ValueError, match="lower triangles"):
+        FreightMatrix.model_validate(data)
+
+
+def test_short_lived_food_never_waits_for_a_freight_train(refs):
+    costs = FreightCosts(refs[1].matrix, refs[2])
+    for storage in ("chilled", "perishable", "live"):
+        np.testing.assert_allclose(costs.haul(storage).days * 24, costs.road_hours)
+    assert (costs.haul("ambient").days * 24 > costs.road_hours).any()
+
+
+def test_shares_and_shipments_are_conserved(refs):
+    net = Network(*refs)
+    for storage in STORAGES:
+        flow = net._flow(storage)
+        retained = flow.local_tonnage / net.pops
+        np.testing.assert_allclose(flow.import_share.sum(axis=0), 1.0 - retained)
+        for level in ("L2", "L3"):
+            reach = net.reach("230100", storage, level)
+            assert 0.0 < sum(hit.export_share for hit in reach.values()) < 1.0
+            assert all(hit.days > 0.0 for hit in reach.values())
+    assert (
+        max(
+            net.costs.km[net.index["230100"], net.index[c]]
+            for c in net.reach("230100", "frozen", "L2")
+        )
+        <= 250
+    )
+    assert not net.reach("230100", "frozen", "L1")
+
+
+def test_route_follows_the_road_through_transit_hubs(refs):
+    net = Network(*refs)
+    route = net.route("230100", "440100")
+    legs = [
+        net.costs.km[net.index[a], net.index[b]] for a, b in zip(route, route[1:], strict=False)
+    ]
+    direct = net.costs.km[net.index["230100"], net.index["440100"]]
+    assert len(route) > 2 and sum(legs) <= 1.12 * direct
+
+
+def test_converging_arrivals_keep_the_mixture_moments():
+    def path(days, weight, variance):
+        return SpreadPath(
+            Propagation(
+                relation="inferred",
+                path_cities=["甲"],
+                estimated_transit_days=days,
+                transfer_weight=weight,
+            ),
+            variance,
+        )
+
+    merged = merge_arrivals(path(1.0, 0.3, 0.0), path(4.0, 0.1, 0.4))
+    assert merged.propagation.estimated_transit_days == pytest.approx(1.75)
+    assert merged.transit_variance == pytest.approx(0.25 * 0.4 + 0.75 * 0.25 * 9.0)
+    assert merged.propagation.transfer_weight == pytest.approx(0.37)
+
+
+def test_kernel_predicts_sources_of_provinces_it_never_saw(refs, batches):
+    cities, freight, params = refs
+    costs = FreightCosts(freight.matrix, params)
+    provinces = np.array([code[:2] for code in costs.codes])
+    observed = observed_batches(batches, costs.codes)
+    gains = []
+    for province in ("15", "36", "50", "65"):
+        kernels = fit_kernels(
+            [r for r in batches if r.target_adcode[:2] != province], cities, costs
+        )
+        held_out = {s: o * (provinces == province) for s, o in observed.items()}
+        total = sum(o.sum() for o in held_out.values())
+        score = sum(
+            o.sum() * mean_log_share(o, source_shares(kernels[s], costs.haul(s).cost, costs.codes))
+            for s, o in held_out.items()
+            if o.any()
+        )
+        gains.append(score / total + math.log(len(costs.codes) - 1))
+    assert min(gains) > 0.6 and np.mean(gains) > 1.0
+
+
+def test_published_kernels_come_from_the_published_batches(refs, batches):
+    cities, freight, params = refs
+    fitted = fit_kernels(batches, cities, FreightCosts(freight.matrix, params))
+    for storage, kernel in freight.kernels.items():
+        assert fitted[storage].cost_elasticity == pytest.approx(kernel.cost_elasticity, abs=0.02)
+        assert fitted[storage].home_bias == pytest.approx(kernel.home_bias, abs=0.02)
+        for code, value in kernel.log_supply.items():
+            assert fitted[storage].log_supply[code] == pytest.approx(value, abs=0.05)
+
+
+def test_arrival_probability_matches_real_cross_city_batches(refs, batches):
+    net = Network(*refs)
+    pairs = []
+    for storage in ("chilled", "perishable", "durable"):
+        sent = observed_batches(batches, net.codes)[storage]
+        for i in np.flatnonzero(sent.sum(axis=1)):
+            effort = sent.sum(axis=0) - sent[i]
+            effort[i] = 0.0
+            expected = net._flow(storage).import_share[i] * effort
+            expected *= sent[i].sum() / max(float(expected.sum()), 1e-9)
+            pairs += [(x, sent[i, j] > 0) for j, x in enumerate(expected) if effort[j] > 0]
+    clustering = refs[2].shipment_clustering
+    for low, high in ((0.5, 1.0), (1.0, 2.0), (2.0, 5.0), (5.0, 20.0)):
+        band = [(x, hit) for x, hit in pairs if low <= x < high]
+        predicted = np.mean([arrival_probability(x, clustering) for x, _ in band])
+        assert len(band) >= 50
+        assert predicted == pytest.approx(np.mean([hit for _, hit in band]), abs=0.12)
+
+
+def test_accessibility_ranks_the_central_plains_above_the_frontier():
+    rows = (REF / "city_accessibility.csv").read_text(encoding="utf-8").splitlines()
+    fields = rows[0].split(",")
+    table = {(r := dict(zip(fields, row.split(","), strict=True)))["adcode"]: r for row in rows[1:]}
+    assert len(table) == 340
+    for storage in ("ambient", "chilled"):
+        potential = {c: float(r[f"{storage}_potential"]) for c, r in table.items()}
+        assert potential["410100"] > potential["110000"] > potential["230100"] > potential["650100"]
+        assert all(
+            int(r[f"{storage}_reach_12h"]) <= int(r[f"{storage}_reach_24h"]) for r in table.values()
+        )
+    assert json.loads((REF / "freight_matrix.json").read_bytes())["codes"] == sorted(table)

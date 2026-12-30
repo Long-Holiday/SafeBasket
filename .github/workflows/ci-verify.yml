@@ -20,7 +20,7 @@ jobs:
       - run: uv sync --locked
       - run: uv run --frozen ruff check && uv run --frozen ruff format --check
       - run: uv run --frozen mypy && uv run --frozen lint-imports
-      - run: uv run --frozen python scripts/build_cold_chain_graph.py && git diff --exit-code -- ../data_ref/cold_chain_graph.json
+      - run: uv run --frozen python scripts/build_freight_matrix.py && git diff --exit-code -- ../data_ref/freight_matrix.json
       - run: uv run --frozen pytest -q
   web:
     runs-on: ubuntu-latest

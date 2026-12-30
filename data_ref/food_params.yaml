@@ -7,13 +7,7 @@ severity_base:
   4: 0.85   # 病死肉/致病菌/重金属高危
   5: 0.95   # 急性中毒/剧毒污染
 
-flow_origin_exp: 0.25
-flow_dest_exp: 0.80
-hub_capacity_boost: 0.50
-hub_transshipment: 0.85
-nonhub_transshipment: 0.50
-flow_radiation_mix: 0.0
-flow_distance_power: 1.5
+road_tariff: {fixed: 25, per_km: 0.35}   # 元/吨
 diffusion_exponent: 0.62
 spill_volume_exp: 0.35
 export_return_share: 0.70    # 出口货物退运或转内销，可能回流国内
@@ -46,14 +40,16 @@ persistence:   # 未证实清零的系统性事件残余，不随保质期或报
   controlled_share: 0.60
 
 supply_levels:
-  L1: {max_hops: 0, max_km: 0, diffusion_gain: 0, dist_lag_days: 0.2, explicit_floor: 0, explicit_gain: 0, cutoff: 0, pre_exposure_days: 1.0}
-  L2: {max_hops: 1, max_km: 250, diffusion_gain: 0.55, dist_lag_days: 0.8, explicit_floor: 0.55, explicit_gain: 0.70, cutoff: 0.04, pre_exposure_days: 2.5}
-  L3: {max_hops: 3, max_km: null, diffusion_gain: 0.85, dist_lag_days: 1.5, explicit_floor: 0.72, explicit_gain: 0.88, cutoff: 0.04, pre_exposure_days: 5.0}
-  L4: {max_hops: null, max_km: null, diffusion_gain: 1.00, dist_lag_days: 2.0, explicit_floor: 0.85, explicit_gain: 0.95, cutoff: 0.03, pre_exposure_days: 7.0}
+  L1: {max_km: 0, diffusion_gain: 0, dist_lag_days: 0.2, explicit_floor: 0, explicit_gain: 0, cutoff: 0, pre_exposure_days: 1.0}
+  L2: {max_km: 250, diffusion_gain: 0.55, dist_lag_days: 0.8, explicit_floor: 0.55, explicit_gain: 0.70, cutoff: 0.04, pre_exposure_days: 2.5}
+  L3: {max_km: null, diffusion_gain: 0.85, dist_lag_days: 1.5, explicit_floor: 0.72, explicit_gain: 0.88, cutoff: 0.04, pre_exposure_days: 5.0}
+  L4: {max_km: null, diffusion_gain: 1.00, dist_lag_days: 2.0, explicit_floor: 0.85, explicit_gain: 0.95, cutoff: 0.03, pre_exposure_days: 7.0}
 
 storages:
   chilled:   # 鲜肉、禽等冷鲜短保食材
-    cold_chain_radius_km: 750
+    value_of_time: 12   # 元/(吨·小时)
+    road_tariff_multiplier: 1.35
+    rail: false
     local_retention: 0.40
     weibull_shape_beta: 1.55
     weibull_scale_lambda_days: 11.0
@@ -62,7 +58,9 @@ storages:
     seizure_residual_floor: { L1: 0.02, L2: 0.06, L3: 0.16, L4: 0.22 }
 
   frozen:   # 冷冻食材
-    cold_chain_radius_km: 2000
+    value_of_time: 12   # 元/(吨·小时)
+    road_tariff_multiplier: 1.35
+    rail: true
     local_retention: 0.20
     weibull_shape_beta: 1.25
     weibull_scale_lambda_days: 35.0
@@ -71,7 +69,9 @@ storages:
     seizure_residual_floor: { L1: 0.04, L2: 0.10, L3: 0.22, L4: 0.28 }
 
   perishable:   # 叶菜、豆制品等数日内变质食材
-    cold_chain_radius_km: 400
+    value_of_time: 12   # 元/(吨·小时)
+    road_tariff_multiplier: 1.35
+    rail: false
     local_retention: 0.50
     weibull_shape_beta: 1.80
     weibull_scale_lambda_days: 6.5
@@ -80,7 +80,9 @@ storages:
     seizure_residual_floor: { L1: 0.01, L2: 0.04, L3: 0.10, L4: 0.15 }
 
   durable:   # 根茎、瓜果、鲜蛋等耐储食材
-    cold_chain_radius_km: 1350
+    value_of_time: 2   # 元/(吨·小时)
+    road_tariff_multiplier: 1.0
+    rail: true
     local_retention: 0.30
     weibull_shape_beta: 1.45
     weibull_scale_lambda_days: 20.0
@@ -89,7 +91,9 @@ storages:
     seizure_residual_floor: { L1: 0.02, L2: 0.06, L3: 0.14, L4: 0.20 }
 
   live:   # 鲜活及冰鲜水产
-    cold_chain_radius_km: 950
+    value_of_time: 12   # 元/(吨·小时)
+    road_tariff_multiplier: 1.35
+    rail: false
     local_retention: 0.38
     weibull_shape_beta: 1.60
     weibull_scale_lambda_days: 10.0
@@ -98,7 +102,9 @@ storages:
     seizure_residual_floor: { L1: 0.02, L2: 0.06, L3: 0.14, L4: 0.20 }
 
   ambient:   # 米面粮油、调味品、酒水等常温包装食品
-    cold_chain_radius_km: 2400
+    value_of_time: 2   # 元/(吨·小时)
+    road_tariff_multiplier: 1.0
+    rail: true
     local_retention: 0.15
     weibull_shape_beta: 1.40
     weibull_scale_lambda_days: 50.0

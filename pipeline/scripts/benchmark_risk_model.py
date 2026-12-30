@@ -19,152 +19,32 @@ from safebasket.contracts.calibration import (
     LogisticsFlowRecord,
 )
 from safebasket.contracts.event import ActiveEvent, Alert, Food, Incident, Report, Source
-from safebasket.contracts.reference import (
-    STORAGES,
-    City,
-    Diffusion,
-    Edge,
-    Parameters,
-    Storage,
-    StorageParams,
-)
+from safebasket.contracts.freight import FlowKernels, Freight
+from safebasket.contracts.reference import STORAGES, City, Parameters, Storage
 from safebasket.model.calibration import (
-    _estimate_outbound,
-    _outbound_reach_matrix,
     _predict_inspections,
     _predict_uncalibrated_physics,
     _prepare_terms,
-    _prior_flow_matrix,
     _raw_hazards_for_records,
-    _weighted_kl,
     as_of_events,
-    calibrate_logistics,
     evaluate_predictions,
     fit_calibration,
     fit_empirical_bayes,
     rolling_origin_evaluate,
 )
+from safebasket.model.flow_kernel import (
+    fit_kernels,
+    mean_log_share,
+    observed_batches,
+    source_shares,
+)
+from safebasket.model.freight import FreightCosts
 from safebasket.model.graph_diffusion import Network
 from safebasket.model.impulse_curve import impulse
 from safebasket.model.screening import screening_scores
 from safebasket.state.deduplicator import activate
 
 type Vector = NDArray[np.float64]
-
-
-def _legacy_parameters(current: Parameters) -> Parameters:
-    return current.model_copy(
-        update={
-            "flow_dest_exp": 0.50,
-            "flow_radiation_mix": 0.30,
-            "flow_distance_power": 0.0,
-            "diffusion_exponent": 1.0,
-            "spill_volume_exp": 0.0,
-            "seizure_volume_exp": 0.0,
-            "severity_spill_multiplier": {1: 1.0, 2: 1.0, 3: 1.0, 4: 1.0, 5: 1.0},
-            "pre_exposure_gain": 0.0,
-            "pre_exposure_volume_exp": 0.0,
-            "secondary_redistribution": False,
-            "supply_levels": {
-                "L1": Diffusion(
-                    max_hops=0,
-                    max_km=0,
-                    diffusion_gain=0.0,
-                    dist_lag_days=0.2,
-                    explicit_floor=0.0,
-                    explicit_gain=0.0,
-                    cutoff=0.0,
-                    pre_exposure_days=0.0,
-                ),
-                "L2": Diffusion(
-                    max_hops=1,
-                    max_km=250.0,
-                    diffusion_gain=0.35,
-                    dist_lag_days=0.8,
-                    explicit_floor=0.55,
-                    explicit_gain=0.65,
-                    cutoff=0.015,
-                    pre_exposure_days=0.0,
-                ),
-                "L3": Diffusion(
-                    max_hops=3,
-                    max_km=None,
-                    diffusion_gain=0.65,
-                    dist_lag_days=1.5,
-                    explicit_floor=0.72,
-                    explicit_gain=0.85,
-                    cutoff=0.02,
-                    pre_exposure_days=0.0,
-                ),
-                "L4": Diffusion(
-                    max_hops=None,
-                    max_km=None,
-                    diffusion_gain=0.90,
-                    dist_lag_days=2.0,
-                    explicit_floor=0.85,
-                    explicit_gain=0.95,
-                    cutoff=0.015,
-                    pre_exposure_days=0.0,
-                ),
-            },
-            "storages": {
-                "chilled": StorageParams(
-                    cold_chain_radius_km=550.0,
-                    local_retention=0.45,
-                    weibull_shape_beta=2.0,
-                    weibull_scale_lambda_days=6.5,
-                    hazard_align_multiplier=1.00,
-                    seizure_half_life_days={"L1": 0.8, "L2": 1.5, "L3": 2.5, "L4": 3.5},
-                    seizure_residual_floor={"L1": 0.02, "L2": 0.04, "L3": 0.06, "L4": 0.08},
-                ),
-                "frozen": StorageParams(
-                    cold_chain_radius_km=1800.0,
-                    local_retention=0.20,
-                    weibull_shape_beta=1.3,
-                    weibull_scale_lambda_days=28.0,
-                    hazard_align_multiplier=1.05,
-                    seizure_half_life_days={"L1": 1.5, "L2": 3.0, "L3": 5.0, "L4": 7.0},
-                    seizure_residual_floor={"L1": 0.03, "L2": 0.08, "L3": 0.12, "L4": 0.15},
-                ),
-                "perishable": StorageParams(
-                    cold_chain_radius_km=300.0,
-                    local_retention=0.55,
-                    weibull_shape_beta=2.3,
-                    weibull_scale_lambda_days=4.5,
-                    hazard_align_multiplier=1.08,
-                    seizure_half_life_days={"L1": 0.7, "L2": 1.2, "L3": 2.0, "L4": 2.5},
-                    seizure_residual_floor={"L1": 0.01, "L2": 0.03, "L3": 0.05, "L4": 0.06},
-                ),
-                "durable": StorageParams(
-                    cold_chain_radius_km=1200.0,
-                    local_retention=0.30,
-                    weibull_shape_beta=1.6,
-                    weibull_scale_lambda_days=16.0,
-                    hazard_align_multiplier=0.95,
-                    seizure_half_life_days={"L1": 1.0, "L2": 2.0, "L3": 3.5, "L4": 4.5},
-                    seizure_residual_floor={"L1": 0.02, "L2": 0.05, "L3": 0.08, "L4": 0.10},
-                ),
-                "live": StorageParams(
-                    cold_chain_radius_km=800.0,
-                    local_retention=0.40,
-                    weibull_shape_beta=1.9,
-                    weibull_scale_lambda_days=7.5,
-                    hazard_align_multiplier=1.10,
-                    seizure_half_life_days={"L1": 0.8, "L2": 1.5, "L3": 3.0, "L4": 4.0},
-                    seizure_residual_floor={"L1": 0.02, "L2": 0.05, "L3": 0.08, "L4": 0.10},
-                ),
-                "ambient": StorageParams(
-                    cold_chain_radius_km=2400.0,
-                    local_retention=0.15,
-                    weibull_shape_beta=1.5,
-                    weibull_scale_lambda_days=45.0,
-                    hazard_align_multiplier=1.00,
-                    seizure_half_life_days={"L1": 1.2, "L2": 2.5, "L3": 4.5, "L4": 6.5},
-                    seizure_residual_floor={"L1": 0.02, "L2": 0.05, "L3": 0.08, "L4": 0.10},
-                ),
-            },
-        }
-    )
 
 
 def _load_jsonl[T](path: Path, adapter: TypeAdapter[T]) -> list[T]:
@@ -223,142 +103,69 @@ def load_real_dataset(
     return events, inspections, logistics, manifest
 
 
-def _evaluate_real_logistics(
-    logistics: list[LogisticsFlowRecord],
-    cities: dict[str, City],
-    edges: list[Edge],
-    current_params: Parameters,
-    legacy_params: Parameters,
-) -> dict[str, Any]:
-    if not logistics:
-        return {"overall": None, "by_storage": {}}
-    base_net = Network(cities, edges, current_params)
-    leg_net = Network(cities, edges, legacy_params)
-    edge_set = {(e.source, e.target) for e in edges}
-    hyper, _, _ = calibrate_logistics(logistics, cities, edges, current_params)
-    by_storage: dict[str, Any] = {}
-    tot_vol = 0.0
-    tot_leg_dir = tot_cur_dir = 0.0
-    tot_dir_vol = 0.0
-    tot_leg_mh = tot_cur_mh = tot_cal_mh = 0.0
-
-    for storage in STORAGES:
-        obs_pairs: dict[tuple[str, str], float] = defaultdict(float)
-        for rec in logistics:
-            if (
-                rec.storage == storage
-                and rec.origin_adcode in cities
-                and rec.target_adcode in cities
-            ):
-                obs_pairs[rec.origin_adcode, rec.target_adcode] += rec.volume_tons
-        if not obs_pairs:
-            continue
-        obs_by_origin: dict[int, list[tuple[int, float]]] = defaultdict(list)
-        obs_direct: dict[int, list[tuple[int, float]]] = defaultdict(list)
-        dir_vol = 0.0
-        for (src, dst), vol in obs_pairs.items():
-            i, j = base_net.index[src], base_net.index[dst]
-            obs_by_origin[i].append((j, vol))
-            if (src, dst) in edge_set:
-                obs_direct[i].append((j, vol))
-                dir_vol += vol
-        vol_sum = sum(obs_pairs.values())
-        mix, r_scale, p_tons = hyper[storage]
-
-        leg_mat = _prior_flow_matrix(
-            storage,
-            cities,
-            edges,
-            legacy_params,
-            {},
-            legacy_params.flow_radiation_mix,
-            1.0,
-            leg_net,
+def provenance_scores(
+    logistics: list[LogisticsFlowRecord], cities: dict[str, City], costs: FreightCosts
+) -> dict[str, dict[str, float]]:
+    codes = costs.codes
+    provinces = np.array([code[:2] for code in codes])
+    observed = observed_batches(logistics, codes)
+    reports: dict[str, dict[str, float]] = {}
+    for province in sorted({r.target_adcode[:2] for r in logistics}):
+        held_out = provinces == province
+        kernels = fit_kernels(
+            [r for r in logistics if r.target_adcode[:2] != province], cities, costs
         )
-        cur_mat = _prior_flow_matrix(
-            storage,
-            cities,
-            edges,
-            current_params,
-            {},
-            current_params.flow_radiation_mix,
-            1.0,
-            base_net,
-        )
-        leg_dir_kl = _weighted_kl(leg_mat, obs_direct) if dir_vol > 0 else 0.0
-        cur_dir_kl = _weighted_kl(cur_mat, obs_direct) if dir_vol > 0 else 0.0
-        leg_mh_kl = _weighted_kl(_outbound_reach_matrix(leg_mat, leg_net.eta), obs_by_origin)
-        cur_mh_kl = _weighted_kl(_outbound_reach_matrix(cur_mat, base_net.eta), obs_by_origin)
-
-        origins = sorted(obs_by_origin)
-        n_folds = min(4, len(origins))
-        if n_folds >= 2:
-            origin_folds = [set(map(int, arr)) for arr in np.array_split(origins, n_folds)]
-            cal_kl_sum = 0.0
-            for holdout in origin_folds:
-                train_pairs = {
-                    (s, d): v for (s, d), v in obs_pairs.items() if base_net.index[s] not in holdout
-                }
-                fold_out = _estimate_outbound(train_pairs, cities, current_params, edges, storage)
-                cal_mat = _prior_flow_matrix(
-                    storage, cities, edges, current_params, fold_out, mix, r_scale, base_net
-                )
-                test_obs = {i: obs_by_origin[i] for i in holdout}
-                cal_kl_sum += _weighted_kl(_outbound_reach_matrix(cal_mat, base_net.eta), test_obs)
-            cal_mh_kl = cal_kl_sum / len(origin_folds)
-        else:
-            cal_mh_kl = cur_mh_kl
-
-        by_storage[storage] = {
-            "edges": len(obs_pairs),
-            "batches": int(round(vol_sum)),
-            "direct_edge_share": round(dir_vol / vol_sum, 4) if vol_sum > 0 else 0.0,
-            "legacy_direct_kl": round(leg_dir_kl, 5),
-            "current_direct_kl": round(cur_dir_kl, 5),
-            "legacy_multihop_kl": round(leg_mh_kl, 5),
-            "current_multihop_kl": round(cur_mh_kl, 5),
-            "calibrated_multihop_cv_kl": round(cal_mh_kl, 5),
-            "current_vs_legacy_multihop_delta": round(cur_mh_kl - leg_mh_kl, 5),
-            "selected_hyper": {
-                "flow_radiation_mix": mix,
-                "radius_scale": r_scale,
-                "logistics_prior_tons": p_tons,
-            },
+        scores = {"batches": 0.0, "uniform": 0.0, "kernel": 0.0}
+        for storage, batches in observed.items():
+            seen = batches * held_out
+            if not seen.any():
+                continue
+            shares = source_shares(kernels[storage], costs.haul(storage).cost, codes)
+            total = float(seen.sum())
+            scores["batches"] += total
+            scores["uniform"] -= total * math.log(len(codes) - 1)
+            scores["kernel"] += total * mean_log_share(seen, shares)
+        reports[province] = {
+            "batches": scores["batches"],
+            **{k: round(scores[k] / scores["batches"], 4) for k in ("uniform", "kernel")},
         }
-        tot_vol += vol_sum
-        tot_dir_vol += dir_vol
-        tot_leg_dir += leg_dir_kl * dir_vol
-        tot_cur_dir += cur_dir_kl * dir_vol
-        tot_leg_mh += leg_mh_kl * vol_sum
-        tot_cur_mh += cur_mh_kl * vol_sum
-        tot_cal_mh += cal_mh_kl * vol_sum
+    return reports
 
-    overall = (
-        {
-            "total_batches": int(round(tot_vol)),
-            "direct_edge_share": round(tot_dir_vol / tot_vol, 4),
-            "legacy_direct_kl": round(tot_leg_dir / tot_dir_vol, 5) if tot_dir_vol > 0 else None,
-            "current_direct_kl": round(tot_cur_dir / tot_dir_vol, 5) if tot_dir_vol > 0 else None,
-            "legacy_multihop_kl": round(tot_leg_mh / tot_vol, 5),
-            "current_multihop_kl": round(tot_cur_mh / tot_vol, 5),
-            "calibrated_multihop_cv_kl": round(tot_cal_mh / tot_vol, 5),
-            "current_vs_legacy_multihop_delta": round((tot_cur_mh - tot_leg_mh) / tot_vol, 5),
-            "calibrated_vs_legacy_multihop_delta": round((tot_cal_mh - tot_leg_mh) / tot_vol, 5),
-        }
-        if tot_vol > 0
-        else None
-    )
-    return {"overall": overall, "by_storage": by_storage}
+
+def named_destination_auc(
+    events: list[ActiveEvent], freight: Freight, costs: FreightCosts
+) -> dict[str, float]:
+    codes, index = costs.codes, {code: i for i, code in enumerate(costs.codes)}
+    ranks: list[float] = []
+    logs: list[float] = []
+    shares = {s: source_shares(freight.kernels[s], costs.haul(s).cost, codes) for s in STORAGES}
+    for event in events:
+        origin = index[event.origin_location.adcode]
+        for destination in event.explicit_destinations:
+            target = index.get(destination.adcode, origin)
+            if target == origin:
+                continue
+            for storage in event.storages:
+                column = np.delete(shares[storage][:, target], target)
+                hit = shares[storage][origin, target]
+                below = float((column < hit).sum() + 0.5 * ((column == hit).sum() - 1))
+                ranks.append(below / (len(column) - 1))
+                logs.append(math.log(max(hit, 1e-6)))
+    return {
+        "pairs": len(ranks),
+        "source_auc": round(float(np.mean(ranks)), 4),
+        "mean_log_share": round(float(np.mean(logs)), 4),
+    }
 
 
 def _record_hazards(
     records: list[InspectionRecord],
     events: list[ActiveEvent],
     cities: dict[str, City],
-    edges: list[Edge],
+    freight: Freight,
     params: Parameters,
 ) -> Vector:
-    net = Network(cities, edges, params)
+    net = Network(cities, freight, params)
     out = np.zeros(len(records), dtype=np.float64)
     by_storage: dict[Storage, list[int]] = defaultdict(list)
     for idx, rec in enumerate(records):
@@ -394,9 +201,8 @@ def _evaluate_real_cv(
     inspections: list[InspectionRecord],
     logistics: list[LogisticsFlowRecord],
     cities: dict[str, City],
-    edges: list[Edge],
-    current_params: Parameters,
-    legacy_params: Parameters,
+    freight: Freight,
+    params: Parameters,
     folds: int,
 ) -> dict[str, Any]:
     valid_insp = [r for r in inspections if r.adcode in cities]
@@ -411,19 +217,15 @@ def _evaluate_real_cv(
 
     variant_names = (
         "baseline_eb",
-        "legacy_uncalibrated",
-        "legacy_calibrated",
-        "current_uncalibrated",
-        "current_calibrated",
-        "current_calibrated_with_logistics",
+        "uncalibrated",
+        "calibrated",
         "lightgbm",
     )
     preds: dict[str, list[float]] = {name: [] for name in variant_names}
     all_n: list[int] = []
     all_k: list[int] = []
     all_storage: list[Storage] = []
-    all_exposed_leg: list[bool] = []
-    all_exposed_cur: list[bool] = []
+    all_exposed: list[bool] = []
     fold_summaries: list[dict[str, Any]] = []
 
     for m in range(1, eff_folds + 1):
@@ -437,42 +239,23 @@ def _evaluate_real_cv(
         fold_logistics = [
             r for r in logistics if r.observed_date is None or r.observed_date <= cutoff
         ]
-        leg_cal = fit_calibration(
+        cal = fit_calibration(
             train_events,
             train_insp,
             cities,
-            edges,
-            legacy_params,
-            logistics=None,
-            fitted_at=cutoff,
-            data_source_note="real_cv_legacy",
-        )
-        cur_cal = fit_calibration(
-            train_events,
-            train_insp,
-            cities,
-            edges,
-            current_params,
-            logistics=None,
-            fitted_at=cutoff,
-            data_source_note="real_cv_current",
-        )
-        cur_log_cal = fit_calibration(
-            train_events,
-            train_insp,
-            cities,
-            edges,
-            current_params,
+            freight,
+            params,
             logistics=fold_logistics or None,
             fitted_at=cutoff,
-            data_source_note="real_cv_current_logistics",
+            data_source_note="real_cv",
         )
+        causal = freight.model_copy(update={"kernels": cal.kernels})
 
         raw_eb = fit_empirical_bayes(train_insp, cities)
-        raw_eb_cal = cur_cal.model_copy(
+        raw_eb_cal = cal.model_copy(
             update={
                 "storages": {
-                    s: cur_cal.storages[s].model_copy(
+                    s: cal.storages[s].model_copy(
                         update={
                             "national_rate": raw_eb[s][0],
                             "province_strength": raw_eb[s][1],
@@ -489,33 +272,22 @@ def _evaluate_real_cv(
         fold_preds = {
             "lightgbm": screening_scores(train_insp, test_insp, cities),
             "baseline_eb": _predict_inspections(
-                test_insp, events, cities, edges, current_params, raw_eb_cal, use_events=False
+                test_insp, events, cities, freight, params, raw_eb_cal, use_events=False
             ),
-            "legacy_uncalibrated": _predict_uncalibrated_physics(
-                test_insp, train_insp, events, cities, edges, legacy_params
+            "uncalibrated": _predict_uncalibrated_physics(
+                test_insp, train_insp, events, cities, causal, params
             ),
-            "legacy_calibrated": _predict_inspections(
-                test_insp, events, cities, edges, legacy_params, leg_cal, use_events=True
-            ),
-            "current_uncalibrated": _predict_uncalibrated_physics(
-                test_insp, train_insp, events, cities, edges, current_params
-            ),
-            "current_calibrated": _predict_inspections(
-                test_insp, events, cities, edges, current_params, cur_cal, use_events=True
-            ),
-            "current_calibrated_with_logistics": _predict_inspections(
-                test_insp, events, cities, edges, current_params, cur_log_cal, use_events=True
+            "calibrated": _predict_inspections(
+                test_insp, events, cities, freight, params, cal, use_events=True
             ),
         }
-        h_leg = _record_hazards(test_insp, events, cities, edges, legacy_params)
-        h_cur = _record_hazards(test_insp, events, cities, edges, current_params)
+        hazards = _record_hazards(test_insp, events, cities, causal, params)
 
         for idx, rec in enumerate(test_insp):
             all_n.append(rec.sample_count)
             all_k.append(rec.fail_count)
             all_storage.append(rec.storage)
-            all_exposed_leg.append(bool(h_leg[idx] > 0.0))
-            all_exposed_cur.append(bool(h_cur[idx] > 0.0))
+            all_exposed.append(bool(hazards[idx] > 0.0))
             for name in variant_names:
                 preds[name].append(float(fold_preds[name][idx]))
 
@@ -535,8 +307,7 @@ def _evaluate_real_cv(
                 "test_records": len(test_insp),
                 "test_samples": sum(r.sample_count for r in test_insp),
                 "test_fails": sum(r.fail_count for r in test_insp),
-                "exposed_records_legacy": int((h_leg > 0.0).sum()),
-                "exposed_records_current": int((h_cur > 0.0).sum()),
+                "exposed_records": int((hazards > 0.0).sum()),
             }
         )
 
@@ -552,11 +323,9 @@ def _evaluate_real_cv(
         for name in variant_names
     }
 
-    exp_mask = np.array(all_exposed_leg, dtype=bool) | np.array(all_exposed_cur, dtype=bool)
+    exp_mask = np.array(all_exposed, dtype=bool)
     exposed_report: dict[str, Any] = {
         "record_count": int(exp_mask.sum()),
-        "legacy_exposed_records": int(sum(all_exposed_leg)),
-        "current_exposed_records": int(sum(all_exposed_cur)),
         "sample_total": int(round(float(n_arr[exp_mask].sum()))) if exp_mask.any() else 0,
         "fail_total": int(round(float(k_arr[exp_mask].sum()))) if exp_mask.any() else 0,
         "exposed_sample_fraction": round(float(n_arr[exp_mask].sum() / n_arr.sum()), 4)
@@ -576,17 +345,8 @@ def _evaluate_real_cv(
         }
         exposed_report["metrics"] = {k: v.model_dump() for k, v in exp_metrics.items()}
         exposed_report["comparison_deltas"] = {
-            "current_calibrated_minus_legacy_calibrated": _metric_delta(
-                exp_metrics["current_calibrated"], exp_metrics["legacy_calibrated"]
-            ),
-            "current_uncalibrated_minus_legacy_uncalibrated": _metric_delta(
-                exp_metrics["current_uncalibrated"], exp_metrics["legacy_uncalibrated"]
-            ),
-            "current_calibrated_minus_baseline_eb": _metric_delta(
-                exp_metrics["current_calibrated"], exp_metrics["baseline_eb"]
-            ),
-            "current_cal_logistics_minus_legacy_calibrated": _metric_delta(
-                exp_metrics["current_calibrated_with_logistics"], exp_metrics["legacy_calibrated"]
+            "calibrated_minus_baseline_eb": _metric_delta(
+                exp_metrics["calibrated"], exp_metrics["baseline_eb"]
             ),
         }
 
@@ -607,9 +367,7 @@ def _evaluate_real_cv(
             ).model_dump()
             for name in (
                 "baseline_eb",
-                "legacy_calibrated",
-                "current_calibrated",
-                "current_calibrated_with_logistics",
+                "calibrated",
                 "lightgbm",
             )
         }
@@ -625,21 +383,11 @@ def _evaluate_real_cv(
         "folds": fold_summaries,
         "rolling_origin_real_inspections": {k: v.model_dump() for k, v in overall_metrics.items()},
         "comparison_deltas": {
-            "lightgbm_minus_current_calibrated": _metric_delta(
-                overall_metrics["lightgbm"], overall_metrics["current_calibrated"]
+            "lightgbm_minus_calibrated": _metric_delta(
+                overall_metrics["lightgbm"], overall_metrics["calibrated"]
             ),
-            "current_calibrated_minus_legacy_calibrated": _metric_delta(
-                overall_metrics["current_calibrated"], overall_metrics["legacy_calibrated"]
-            ),
-            "current_uncalibrated_minus_legacy_uncalibrated": _metric_delta(
-                overall_metrics["current_uncalibrated"], overall_metrics["legacy_uncalibrated"]
-            ),
-            "current_calibrated_minus_baseline_eb": _metric_delta(
-                overall_metrics["current_calibrated"], overall_metrics["baseline_eb"]
-            ),
-            "current_cal_logistics_minus_legacy_calibrated": _metric_delta(
-                overall_metrics["current_calibrated_with_logistics"],
-                overall_metrics["legacy_calibrated"],
+            "calibrated_minus_baseline_eb": _metric_delta(
+                overall_metrics["calibrated"], overall_metrics["baseline_eb"]
             ),
         },
         "event_exposed_subset": exposed_report,
@@ -648,58 +396,57 @@ def _evaluate_real_cv(
 
 
 def run_real_benchmark(dataset_dir: Path, folds: int = 4) -> dict[str, Any]:
-    cities, edges, current_params = reference(ROOT / "data_ref")
-    legacy_params = _legacy_parameters(current_params)
+    cities, freight, params = reference(ROOT / "data_ref")
     events, inspections, logistics, manifest = load_real_dataset(dataset_dir)
-    logistics_report = _evaluate_real_logistics(
-        logistics, cities, edges, current_params, legacy_params
-    )
+    costs = FreightCosts(freight.matrix, params)
+    provenance = provenance_scores(logistics, cities, costs)
     cv_report = _evaluate_real_cv(
-        events, inspections, logistics, cities, edges, current_params, legacy_params, folds=folds
+        events, inspections, logistics, cities, freight, params, folds=folds
     )
     return {
         "note": "REAL OFFICIAL 2026 CHINESE AMR INSPECTION BENCHMARK (disjoint event & inspection sources)",
         "dataset_summary": {k: v for k, v in manifest.items() if k != "notices"},
-        "real_logistics_kl": logistics_report,
+        "held_out_province_log_share": provenance,
+        "mean_held_out_log_share": round(
+            float(np.mean([scores["kernel"] for scores in provenance.values()])), 4
+        ),
+        "named_event_destinations": named_destination_auc(events, freight, costs),
         **cv_report,
     }
 
 
+def _shifted_kernels(freight: Freight) -> FlowKernels:
+    return freight.kernels | {
+        "frozen": freight.kernels["frozen"].model_copy(
+            update={"cost_elasticity": 2.2, "home_bias": 0.8, "transit_scale": 1.2}
+        )
+    }
+
+
 def _generate_synthetic_dataset(
-    cities: dict[str, City], edges: list[Edge], params: Parameters
+    cities: dict[str, City], freight: Freight, params: Parameters
 ) -> tuple[list[ActiveEvent], list[InspectionRecord], list[LogisticsFlowRecord]]:
     rng = np.random.default_rng(42)
     hubs = [c for c in ("230100", "410100", "370100", "110000", "440100", "510100") if c in cities]
     all_codes = sorted(cities)
     start = date(2026, 1, 1)
 
-    true_outbound: dict[str, float] = {"23": 1.55, "41": 1.45, "37": 1.35}
-    base_net = Network(cities, edges, params)
-    true_mat = _prior_flow_matrix(
-        "frozen",
-        cities,
-        edges,
-        params,
-        true_outbound,
-        mix=0.75,
-        radius_scale=1.35,
-        base_net=base_net,
-    )
-    logistics: list[LogisticsFlowRecord] = []
-    for e in edges:
-        if e.source[:2] in ("23", "41", "37") or e.source in hubs:
-            i, j = base_net.index[e.source], base_net.index[e.target]
-            vol = float(true_mat[i, j] * 80_000.0 * rng.lognormal(0.0, 0.25))
-            if vol >= 2.0:
-                logistics.append(
-                    LogisticsFlowRecord(
-                        origin_adcode=e.source,
-                        target_adcode=e.target,
-                        storage="frozen",
-                        volume_tons=round(vol, 2),
-                        mean_transit_days=round(e.days * float(rng.uniform(0.9, 1.15)), 3),
-                    )
-                )
+    truth = _shifted_kernels(freight)
+    net = Network(cities, freight, params, truth)
+    shares = source_shares(truth["frozen"], net.costs.haul("frozen").cost, net.codes)
+    days = net.costs.haul("frozen").days
+    logistics = [
+        LogisticsFlowRecord(
+            origin_adcode=net.codes[i],
+            target_adcode=net.codes[j],
+            storage="frozen",
+            volume_tons=float(count),
+            mean_transit_days=round(1.2 * float(days[i, j]), 3),
+        )
+        for j in range(0, len(net.codes), 6)
+        for i, count in enumerate(rng.multinomial(400, shares[:, j]))
+        if count
+    ]
 
     events: list[ActiveEvent] = []
     for idx in range(28):
@@ -733,26 +480,7 @@ def _generate_synthetic_dataset(
         )
         events.append(activate(rep))
 
-    true_cal = fit_calibration(
-        events[:1],
-        [
-            InspectionRecord(
-                inspection_date=start,
-                adcode=hubs[0],
-                storage="frozen",
-                sample_count=10,
-                fail_count=0,
-            )
-        ],
-        cities,
-        edges,
-        params,
-        logistics=logistics,
-        fitted_at=start,
-        data_source_note="synthetic_truth",
-    )
-    true_net = Network(cities, edges, params, true_cal)
-    true_spreads = {e.event_id: true_net.spread_with_variance(e, "frozen") for e in events}
+    true_spreads = {e.event_id: net.spread_with_variance(e, "frozen") for e in events}
 
     true_city_rate = {
         c: float(0.008 if c[:2] in ("11", "31") else 0.025 if c[:2] in ("44", "45") else 0.015)
@@ -802,7 +530,7 @@ def _generate_synthetic_dataset(
 
 
 def _simulation_footprint(
-    cities: dict[str, City], edges: list[Edge], params: Parameters
+    cities: dict[str, City], freight: Freight, params: Parameters
 ) -> dict[str, object]:
     alert = Alert.model_validate_json((ROOT / "pipeline/src/safebasket/harbin.json").read_bytes())
     harbin = activate(
@@ -815,7 +543,7 @@ def _simulation_footprint(
             ],
         )
     )
-    net = Network(cities, edges, params)
+    net = Network(cities, freight, params)
     harbin_summary: dict[str, object] = {}
     for storage in ("frozen", "chilled"):
         sp = net.spread(harbin, storage)
@@ -839,46 +567,22 @@ def _simulation_footprint(
 
 
 def _run_synthetic_benchmark(folds: int) -> dict[str, Any]:
-    cities, edges, params = reference(ROOT / "data_ref")
-    events, inspections, logistics = _generate_synthetic_dataset(cities, edges, params)
-    base_net = Network(cities, edges, params)
-    obs_by_origin: dict[int, list[tuple[int, float]]] = {}
-    for rec in logistics:
-        i = base_net.index[rec.origin_adcode]
-        j = base_net.index[rec.target_adcode]
-        obs_by_origin.setdefault(i, []).append((j, rec.volume_tons))
-    uncal_mat = _prior_flow_matrix("frozen", cities, edges, params, {}, 0.0, 1.0, base_net)
-    uncal_kl = _weighted_kl(uncal_mat, obs_by_origin)
-    hyper, _, out_over = calibrate_logistics(logistics, cities, edges, params)
-    mix, r_scale, prior_tons = hyper["frozen"]
-    cal_mat = _prior_flow_matrix(
-        "frozen",
-        cities,
-        edges,
-        params,
-        out_over.get("frozen", {}),
-        mix,
-        r_scale,
-        base_net,
-    )
-    cal_kl = _weighted_kl(cal_mat, obs_by_origin)
+    cities, freight, params = reference(ROOT / "data_ref")
+    events, inspections, logistics = _generate_synthetic_dataset(cities, freight, params)
+    costs = FreightCosts(freight.matrix, params)
+    truth = _shifted_kernels(freight)["frozen"]
+    fitted = fit_kernels(logistics, cities, costs)["frozen"]
     metrics = rolling_origin_evaluate(
-        events, inspections, cities, edges, params, logistics=logistics, folds=folds
+        events, inspections, cities, freight, params, logistics=logistics, folds=folds
     )
     return {
         "note": "SYNTHETIC GROUND-TRUTH RECOVERY BENCHMARK (not official SAMR inspection data)",
-        "logistics_kl": {
-            "uncalibrated_gravity_kl": round(uncal_kl, 5),
-            "calibrated_hybrid_kl": round(cal_kl, 5),
-            "relative_reduction": round((uncal_kl - cal_kl) / max(uncal_kl, 1e-12), 4),
-            "selected_hyper": {
-                "flow_radiation_mix": mix,
-                "radius_scale": r_scale,
-                "logistics_prior_tons": prior_tons,
-            },
+        "kernel_recovery": {
+            name: {"true": getattr(truth, name), "fitted": getattr(fitted, name)}
+            for name in ("cost_elasticity", "home_bias", "transit_scale")
         },
         "rolling_origin_cv": {k: v.model_dump() for k, v in metrics.items()},
-        "harbin_simulation": _simulation_footprint(cities, edges, params),
+        "harbin_simulation": _simulation_footprint(cities, freight, params),
     }
 
 

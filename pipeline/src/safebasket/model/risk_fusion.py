@@ -15,6 +15,7 @@ from safebasket.contracts.calibration import (
     StorageCalibration,
 )
 from safebasket.contracts.event import ActiveEvent
+from safebasket.contracts.freight import Freight
 from safebasket.contracts.output import (
     TODAY,
     Contribution,
@@ -24,7 +25,7 @@ from safebasket.contracts.output import (
     Series,
     Trace,
 )
-from safebasket.contracts.reference import NATION, City, Edge, Parameters, Storage
+from safebasket.contracts.reference import NATION, City, Parameters, Storage
 
 from .distribution import ReleaseFlow, release_flows
 from .graph_diffusion import Network
@@ -219,12 +220,14 @@ class Forecast:
     def __init__(
         self,
         cities: dict[str, City],
-        edges: list[Edge],
+        freight: Freight,
         params: Parameters,
         today: date,
         calibration: CalibrationArtifact | None = None,
     ):
-        self.network = Network(cities, edges, params, calibration)
+        self.network = Network(
+            cities, freight, params, calibration.kernels if calibration else None
+        )
         self.today = today
         self.calibration = calibration
 

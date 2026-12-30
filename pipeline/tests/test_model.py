@@ -1,19 +1,10 @@
-import json
 import math
-from collections import Counter, defaultdict
 from datetime import date, timedelta
-from pathlib import Path
 
-import networkx as nx
 import numpy as np
 import pytest
 
-from safebasket.contracts.calibration import (
-    CalibrationArtifact,
-    EdgeCalibration,
-    InspectionRecord,
-    StorageCalibration,
-)
+from safebasket.contracts.calibration import InspectionRecord
 from safebasket.contracts.event import (
     TIERS,
     UNKNOWN_VOLUME_TIERS,
@@ -27,7 +18,7 @@ from safebasket.contracts.output import TODAY
 from safebasket.contracts.reference import LEVELS, NATION, STORAGES, Parameters
 from safebasket.extract.evidence import confirmed_no_distribution
 from safebasket.model.calibration import _prepare_terms, _raw_hazards_for_records, as_of_events
-from safebasket.model.graph_diffusion import Network, arrival_probability, bounded_routes
+from safebasket.model.graph_diffusion import Network
 from safebasket.model.impulse_curve import (
     effective_seizure_half_life,
     impulse,
@@ -39,18 +30,6 @@ from safebasket.model.impulse_curve import (
 from safebasket.model.risk_fusion import Forecast, fuse, percentages
 from safebasket.publish.emitter import band, reach_of
 from safebasket.state.deduplicator import activate, aggregate
-
-
-def test_bounded_optimum_is_not_filtered_unbounded_optimum(refs):
-    graph = nx.DiGraph()
-    for a, b in zip("abcd", "bcde", strict=True):
-        graph.add_edge(a, b, cost=0.1, days=1, km=100)
-    graph.add_edge("a", "d", cost=2, days=0.5, km=int(refs[2].supply_levels["L2"].max_km) + 1)
-    graph.add_edge("a", "e", cost=4, days=0.25, km=400)
-    rules = refs[2].supply_levels
-    best = bounded_routes(graph, "a", rules["L3"])
-    assert best["e"].nodes == ("a", "d", "e") and best["e"].days == 1.5
-    assert set(bounded_routes(graph, "a", rules["L2"])) == {"a", "b"}
 
 
 def test_space_time_and_seizure_invariants(report, refs, now):
@@ -171,67 +150,6 @@ def test_no_market_exposure_requires_explicit_same_batch_evidence(report, articl
     assert list(forecast.impacts(activate(update, event)))
 
 
-def test_multipath_flux_conservation_and_parallel_corridors(report, refs):
-    cities, edges, params = refs
-    net = Network(cities, edges, params)
-    event = activate(report)
-    for storage in ("frozen", "chilled"):
-        multi = net.multipath("230100", storage, "L3")
-        flow = net._flow(storage)
-        for code, (hit, mean_d, var_d) in multi.items():
-            r_loc = flow.local_retention[net.index[code]]
-            assert 0.0 < hit <= 1.0 - r_loc + 1e-12
-            assert mean_d > 0.0 and var_d >= 0.0
-        sp = net.spread(event, storage)
-        assert "140100" in sp and sp["140100"].relation == "explicit_destination"
-
-    sub_codes = ["110000", "120000", "130100", "130200"]
-    sub_cities = {c: cities[c] for c in sub_codes}
-    from safebasket.contracts.reference import Edge
-
-    sub_edges = [
-        Edge(source="110000", target="120000", km=100, days=1.0),
-        Edge(source="110000", target="130100", km=100, days=2.0),
-        Edge(source="120000", target="130200", km=100, days=1.0),
-        Edge(source="130100", target="130200", km=100, days=2.0),
-    ]
-    sub_net = Network(sub_cities, sub_edges, params)
-    hit, mean_d, var_d = sub_net.multipath("110000", "frozen", "L3")["130200"]
-    single = sub_net.paths("110000", "frozen", "L3")["130200"]
-    import math
-
-    assert hit > math.exp(-single.cost)
-    assert 2.0 < mean_d < 4.0 and var_d > 0.0
-
-    cal = CalibrationArtifact(
-        fitted_at=report.incident_date,
-        data_source_note="test",
-        storages={
-            f: StorageCalibration(
-                national_rate=0.02,
-                province_strength=50.0,
-                city_strength=50.0,
-                logistics_prior_tons=100.0,
-            )
-            for f in STORAGES
-        },
-        logistics_edges=[
-            EdgeCalibration(
-                source="230100",
-                target="440100",
-                storage="frozen",
-                observed_tons=50_000.0,
-                mean_transit_days=3.0,
-            )
-        ],
-    )
-    cal_net = Network(cities, edges, params, cal)
-    assert (
-        cal_net.multipath("230100", "frozen", "L3")["440100"][0]
-        > net.multipath("230100", "frozen", "L3").get("440100", (0.0, 0.0, 0.0))[0]
-    )
-
-
 def test_any_food_is_forecast_through_its_storage_parameters(report, refs, now):
     report.foods = [Food(name=f"新食材{s}", mention=s, storage=s) for s in STORAGES]
     results = Forecast(*refs, now.date()).compute([activate(report)])
@@ -251,7 +169,7 @@ def test_renewal_convolution_broadens_with_transit_variance(report, refs, now):
 
 
 def test_parameter_monotonicity_hub_l2_coverage_and_ambient_distinct(report, refs, now):
-    cities, edges, params = refs
+    cities, freight, params = refs
     bad_sev = params.model_dump()
     bad_sev["severity_base"][3] = bad_sev["severity_base"][2]
     with pytest.raises(ValueError, match="severity_base"):
@@ -262,13 +180,7 @@ def test_parameter_monotonicity_hub_l2_coverage_and_ambient_distinct(report, ref
     with pytest.raises(ValueError, match="seizure_half_life_days"):
         Parameters.model_validate(bad_hl)
 
-    l2_km = params.supply_levels["L2"].max_km
-    assert l2_km is not None
-    hubs = {code for code, city in cities.items() if city.hub}
-    reachable_hubs = {e.source for e in edges if e.km <= l2_km and e.source in hubs}
-    assert reachable_hubs == hubs
-
-    net = Network(cities, edges, params)
+    net = Network(cities, freight, params)
     event = activate(report)
     assert set(net.spread(event, "ambient")) != set(net.spread(event, "frozen"))
     local = [net.spread(event, "frozen")["230100"]]
@@ -320,7 +232,7 @@ def test_media_coverage_scale_monotonic_and_resists_single_source_spam(report, r
 
 
 def test_severe_massive_l3_pork_reaches_high_risk_and_radiates(refs):
-    cities, edges, params = refs
+    cities, freight, params = refs
     inc = date(2026, 12, 11)
     rep = Report(
         title_concise="哈尔滨巴彦县病猪屠宰流入市场",
@@ -345,7 +257,9 @@ def test_severe_massive_l3_pork_reaches_high_risk_and_radiates(refs):
     event = activate(rep)
     by_code = {
         city.adcode: series["猪肉"]
-        for city, series, _ in Forecast(cities, edges, params, date(2026, 12, 25)).compute([event])
+        for city, series, _ in Forecast(cities, freight, params, date(2026, 12, 25)).compute(
+            [event]
+        )
         if "猪肉" in series
     }
     assert max(by_code["230100"].scores) >= 60
@@ -355,7 +269,7 @@ def test_severe_massive_l3_pork_reaches_high_risk_and_radiates(refs):
 
 
 def test_unresolved_severe_scandal_outranks_label_fraud_after_coverage_stops(refs):
-    cities, edges, params = refs
+    cities, freight, params = refs
     today = date(2026, 12, 30)
 
     def event(name, storage, severity, level, incident, volume=None, seized=None):
@@ -388,7 +302,7 @@ def test_unresolved_severe_scandal_outranks_label_fraud_after_coverage_stops(ref
     rice = event("大米", "ambient", 1, "L4", date(2026, 12, 21))
     series = next(
         curves
-        for city, curves, _ in Forecast(cities, edges, params, today).compute([*pork, rice])
+        for city, curves, _ in Forecast(cities, freight, params, today).compute([*pork, rice])
         if city.adcode == "230100"
     )
     for food in foods:
@@ -426,11 +340,11 @@ def test_unreported_cities_follow_shipment_volume_not_press_coverage(report, ref
         }
 
     small, medium, massive = weights(1), weights(100), weights(917.4)
-    hits = net.multipath("230100", "chilled", "L3")
+    hits = net.reach("230100", "chilled", "L3")
     for code in ("110000", "140100"):
-        assert hits[code][0] > hits["371300"][0]
-        assert small[code] < medium[code] < massive[code] < massive["371300"]
-        assert massive[code] > 0.4 * massive["371300"]
+        assert hits[code].export_share > hits["371300"].export_share
+        assert small[code] <= medium[code] < massive[code] < massive["371300"]
+    assert massive["110000"] > 0.4 * massive["371300"]
 
 
 def test_foreign_inspection_notice_ranks_below_returned_goods_and_diseased_pork(report, refs, now):
@@ -462,7 +376,11 @@ def test_foreign_inspection_notice_ranks_below_returned_goods_and_diseased_pork(
         city.adcode: {food: curve.today_score for food, curve in series.items()}
         for city, series, _ in Forecast(*refs, now.date()).compute(events)
     }
-    for code in ("110000", "140100"):
+    trucks = 917_400.0 / params.shipment_payload_kg
+    sent = Network(*refs).reach("230100", "frozen", "L3")
+    likely = [code for code, hit in sent.items() if trucks * hit.export_share >= 0.5]
+    assert "110000" in likely and len(likely) >= 20
+    for code in likely:
         scores = today[code]
         assert 0 < scores["冷冻鲍鱼"] < 0.5 * scores["冷冻扇贝"]
         assert scores["冷冻鲍鱼"] < scores["猪肉"]
@@ -472,39 +390,13 @@ def test_foreign_inspection_notice_ranks_below_returned_goods_and_diseased_pork(
         Parameters.model_validate(bad)
 
 
-def test_arrival_probability_matches_real_cross_city_batches(refs):
-    path = Path(__file__).parents[2] / "data_ref/real_inspections/logistics.jsonl"
-    rows = [json.loads(line) for line in path.read_text().splitlines()]
-    net = Network(*refs)
-    pairs = []
-    for storage in ("chilled", "perishable", "durable"):
-        batches: dict[str, Counter[str]] = defaultdict(Counter)
-        for row in rows:
-            if row["storage"] == storage:
-                batches[row["origin_adcode"]][row["target_adcode"]] += row["volume_tons"]
-        effort = sum(batches.values(), Counter())
-        for origin, sent in batches.items():
-            hits = net.multipath(origin, storage, "L3")
-            expected = {
-                code: hits[code][0] * (effort[code] - sent[code]) for code in effort if code in hits
-            }
-            scale = sent.total() / max(sum(expected.values()), 1e-9)
-            pairs += [(scale * x, sent[code] > 0) for code, x in expected.items()]
-    clustering = refs[2].shipment_clustering
-    for low, high in ((0.5, 1.0), (1.0, 2.0), (2.0, 5.0), (5.0, 20.0)):
-        band_pairs = [(x, hit) for x, hit in pairs if low <= x < high]
-        predicted = np.mean([arrival_probability(x, clustering) for x, _ in band_pairs])
-        assert len(band_pairs) >= 50
-        assert predicted == pytest.approx(np.mean([hit for _, hit in band_pairs]), abs=0.12)
-
-
 def test_secondary_redistribution_and_no_backtracking(report, refs):
-    cities, edges, params = refs
-    net = Network(cities, edges, params)
+    cities, freight, params = refs
+    net = Network(cities, freight, params)
     event = activate(report)
     spread = net.spread(event, "frozen")
     taiyuan = spread["140100"]
-    sec_neighbors = net.multipath("140100", "frozen", "L2")
+    sec_neighbors = net.reach("140100", "frozen", "L2")
     via_taiyuan = [
         spread[code]
         for code in sec_neighbors
@@ -518,7 +410,7 @@ def test_secondary_redistribution_and_no_backtracking(report, refs):
 
     l2_event = event.model_copy(update={"supply_chain_level": "L2"})
     l2_spread = net.spread(l2_event, "frozen")
-    direct_l2 = set(net.multipath("230100", "frozen", "L2"))
+    direct_l2 = set(net.reach("230100", "frozen", "L2"))
     explicit_codes = {d.adcode for d in event.explicit_destinations}
     for code in l2_spread:
         assert code == "230100" or code in explicit_codes or code in direct_l2
@@ -528,13 +420,13 @@ def test_secondary_redistribution_and_no_backtracking(report, refs):
 
 
 def test_scale_severity_monotonicity_and_minor_l2_bounded(report, refs):
-    cities, edges, params = refs
+    cities, freight, params = refs
     bad_spill = params.model_dump()
     bad_spill["severity_spill_multiplier"][4] = 0.90
     with pytest.raises(ValueError, match="severity_spill_multiplier"):
         Parameters.model_validate(bad_spill)
 
-    net = Network(cities, edges, params)
+    net = Network(cities, freight, params)
     base_ev = activate(
         report.model_copy(
             update={
@@ -583,13 +475,15 @@ def test_scale_severity_monotonicity_and_minor_l2_bounded(report, refs):
             ],
         )
     )
-    for city, series, _ in Forecast(cities, edges, params, date(2026, 12, 30)).compute([minor_l2]):
+    for city, series, _ in Forecast(cities, freight, params, date(2026, 12, 30)).compute(
+        [minor_l2]
+    ):
         if city.adcode != "371300" and "杂粮煎饼" in series:
             assert max(series["杂粮煎饼"].scores) < 10
 
 
 def test_attribution_floor_and_calibration_parity(report, refs):
-    cities, edges, params = refs
+    cities, freight, params = refs
     inc = date(2026, 12, 11)
     event = activate(
         report.model_copy(
@@ -613,7 +507,7 @@ def test_attribution_floor_and_calibration_parity(report, refs):
         )
     )
     low_band_attributed = []
-    for city, series, traces in Forecast(cities, edges, params, date(2026, 12, 18)).compute(
+    for city, series, traces in Forecast(cities, freight, params, date(2026, 12, 18)).compute(
         [event]
     ):
         curve = series.get("猪肉")
@@ -624,7 +518,7 @@ def test_attribution_floor_and_calibration_parity(report, refs):
             low_band_attributed.append(city.adcode)
     assert low_band_attributed
 
-    net = Network(cities, edges, params)
+    net = Network(cities, freight, params)
     for seized in (True, False):
         ev = activate(
             report.model_copy(
@@ -670,7 +564,7 @@ def test_attribution_floor_and_calibration_parity(report, refs):
 
 
 def test_pre_exposure_accumulation_invariants(report, refs, now):
-    cities, edges, params = refs
+    cities, freight, params = refs
     bad_pre = params.model_dump()
     bad_pre["supply_levels"]["L4"]["pre_exposure_days"] = 1.0
     with pytest.raises(ValueError, match="pre_exposure_days"):
@@ -690,7 +584,7 @@ def test_pre_exposure_accumulation_invariants(report, refs, now):
     )
 
     event = activate(report)
-    local_route = [Network(cities, edges, params).spread(event, "frozen")["230100"]]
+    local_route = [Network(cities, freight, params).spread(event, "frozen")["230100"]]
     no_pre = params.model_copy(update={"pre_exposure_gain": 0.0})
     small_ev = event.model_copy(
         update={

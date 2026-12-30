@@ -14,3 +14,4 @@ web/public/data/
 dist/
 node_modules/
 web/test-results/
+data_ref/china_freight_od_bundle/*.parquet

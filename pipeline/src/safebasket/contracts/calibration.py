@@ -1,8 +1,9 @@
 from datetime import date
-from typing import Annotated, Literal, Self
+from typing import Literal, Self
 
 from pydantic import Field, PositiveFloat, PositiveInt, model_validator
 
+from .freight import FlowKernels
 from .reference import STORAGES, Adcode, Contract, Storage, Text, Unit
 
 
@@ -64,23 +65,12 @@ class StorageCalibration(Contract):
     event_hazard_scale: float = Field(default=1.0, ge=0.0)
     event_hazard_power: float = Field(default=1.0, gt=0, le=2.0)
     media_hazard_weight: float = Field(default=0.22, ge=0.0, le=1.5)
-    radius_scale: float = Field(default=1.0, ge=0.25, le=4.0)
     shelf_scale: float = Field(default=1.0, ge=0.25, le=4.0)
     seizure_scale: float = Field(default=1.0, ge=0.25, le=4.0)
-    flow_radiation_mix: Unit = 0.0
-    logistics_prior_tons: PositiveFloat = 500.0
     seasonal: SeasonalHarmonic = Field(default_factory=SeasonalHarmonic)
     beta_map: BetaCalibratorParams = Field(default_factory=BetaCalibratorParams)
     province_baselines: dict[str, BaselinePosterior] = Field(default_factory=dict)
     city_baselines: dict[Adcode, BaselinePosterior] = Field(default_factory=dict)
-
-
-class EdgeCalibration(Contract):
-    source: Adcode
-    target: Adcode
-    storage: Storage
-    observed_tons: PositiveFloat
-    mean_transit_days: PositiveFloat | None = None
 
 
 class EvaluationMetrics(Contract):
@@ -100,18 +90,17 @@ class EvaluationMetrics(Contract):
 
 
 class CalibrationArtifact(Contract):
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["2.0"] = "2.0"
     fitted_at: date
     data_source_note: Text
     storages: dict[Storage, StorageCalibration]
-    logistics_edges: list[EdgeCalibration] = Field(default_factory=list)
-    outbound_overrides: dict[Storage, dict[str, Annotated[float, Field(ge=0.5, le=1.6)]]] = Field(
-        default_factory=dict
-    )
+    kernels: FlowKernels
     validation_summary: dict[str, EvaluationMetrics] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def complete(self) -> Self:
         if set(self.storages) != set(STORAGES):
             raise ValueError("Incomplete storage calibration table")
+        if set(self.kernels) != set(STORAGES):
+            raise ValueError("Incomplete flow kernels")
         return self

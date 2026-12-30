@@ -63,10 +63,13 @@ uv run python scripts/evaluate_recordings.py ../.recordings/new-batch
 
 ## 数学假设、校准与验证
 
-- **多路径守恒流扩散**（替代单最短路径 Dijkstra）：结合引力模型（Wilson 1971，DOI `10.1068/a030001`）与无参数辐射模型（Simini 等，*Nature* 2012，DOI `10.1038/nature10856`）构建先验流量，按目的地进口占比与本地留存率 `local_retention` 构造子随机转移矩阵 $Q$（参考 Ercsey-Ravasz 等，*PLoS ONE* 2012，DOI `10.1371/journal.pone.0037810`；Balster & Friedrich，*Transp. Res. Part E* 2019，DOI `10.1016/j.tre.2018.03.002`）。多跳吸收马尔可夫链累积多路径抵达概率、均值运输时间与路径方差（参考 Brockmann & Helbing，*Science* 2013，DOI `10.1126/science.1245200`；Iannelli 等，*Phys. Rev. E* 2017，DOI `10.1103/PhysRevE.95.012313`），并保留受跳数约束的主导路径用于 `path_cities` 解释。扩散权重在守恒流命中概率之上施加凹幂次指数（`diffusion_exponent`）与规模/严重度弹性系数（`spill_volume_exp`、`severity_spill_multiplier`），避免大规模高危事件在周边节点被过度稀释；L3/L4 已确认外地目的地还会沿 L2 规则做一次近邻二次分销扩散（禁止回溯并按 Noisy-OR 合并重复节点）。L1 仅本地；L2 限 250 公里直连；L3 限 3 跳；L4 最多 8 跳早停。
+- **广义运输成本**：货物从城市 $i$ 运到 $j$ 的成本 $C_{ij}^s=\min_m\{\text{运价}_m+v_s t_m\}$，$m$ 为公路或铁路，$v_s$ 是储运条件 $s$ 的时间价值。冷鲜、短保、鲜活食材只走公路。里程和时间来自 `freight_matrix.json`。
+- **目的地约束的最大熵引力模型**（Wilson 1971，DOI `10.1068/a030001`）：$j$ 市外来货源中来自 $i$ 的份额 $\pi_{ij}^s\propto A_i^s\,(C_{ij}^s)^{-\theta_s}e^{\beta_s\mathbf 1[\text{同省}]}$，分母即 $j$ 的供给可达性。供给强度 $A_i^s$ 按「人口与枢纽 → 省 → 城市」分层收缩，先合并六类估计，再估计各类偏离。参数由真实跨城批次的多项似然最大后验估计得到，不使用风险标签，也不是机器学习模型。单个目的地的批次按平方根降权，避免重庆（占 65%）主导结果。
+- **进口份额与出口份额分开计算**：进口份额 $q_{ij}=(1-r_j)\pi_{ij}$ 表示 $j$ 市消费者买到 $i$ 地货物的机会，决定暴露强度。出口份额 $p_{ij}=q_{ij}N_j/(r_iN_i+\sum_k q_{ik}N_k)$ 表示 $i$ 地一车货发往 $j$ 的概率，用于折算涉案车次的到达概率，$N$ 为人口，$r$ 为本地留存率。所有目的地的 $p$ 之和小于 1；此前的多跳图把同一车货重复计算，哈尔滨冷鲜之和为 3.58、常温为 6.47。
+- **传播范围**：L1 仅本地；L2 限公路 250 公里内；L3、L4 不限距离。暴露强度取进口份额的 `diffusion_exponent` 次幂，再乘规模与严重度系数。L3、L4 的已确认目的地按 L2 规则再分销一次，与直达路线汇合时按 Noisy-OR 合并权重，并保留两条路线的混合均值与方差。`path_cities` 的中转城市取公路最短路附近的枢纽，仅作说明。
 - **涉案量不明的取档**：原文没有可核验的吨数时，数据仍记为不明，计算强度、曝光前积累、查封衰减与扩散时按供应链级别取下限：L1 不足 100 公斤，L2 为 100 公斤至 10 吨，L3、L4 为 10 至 100 吨；报道写明更大规模时以报道为准，已核验的吨数始终优先。计算强度时，小于 1 的规模系数按 `small_volume_exp`（0.50）次幂放缓折减，大于 1 的不变，避免单店严重事件仅因涉案量小而始终显示“平稳”。该映射是假设，未经实测校准。
 - **更新卷积脉冲响应与新闻报道规模特征**：采用 12 点 Gauss-Legendre 求积计算到达时间（受跳数与路径方差调节形状的 Gamma 分布）与货架期（Weibull 生存函数）的卷积积分（参考 Horn & Friedrich，*J. R. Soc. Interface* 2019，DOI `10.1098/rsif.2018.0624`）。考虑到新闻曝光/抽检通常滞后于实际涉事流转，模型在 `incident_date` 之前引入随供应链层级与涉案量伸缩的连续曝光前积累窗口 $[-W_{\text{pre}}, 0]$（`pre_exposure_days`、`pre_exposure_volume_exp`、`pre_exposure_gain`），以 6 点 Gauss-Legendre 积分与当日批次做有界 Noisy-OR 叠加，再叠加随涉案量伸缩的查封/召回半衰期截断（`seizure_volume_exp`）。事件初始强度融合严重度、涉案量 `volume_scale`、软上限 `soft_cap` 与新闻报道规模对数信号 `media_log_signal`（综合去重后的媒体权重、同媒后续报道折减及跨日持续报道加成，防止单源刷量虚高），其弹性系数可在校准时由极大似然估计学习（`media_hazard_weight`）。`log1p` / `expm1` 计算 Leaky Noisy-OR（Diez，*UAI* 1993）；按对数贡献用最大余数法分配整数百分比。
-- **EM 去混叠双时间尺度经验贝叶斯与后验校准**：无校准产物时，`meta.calibration_status` 为 `uncalibrated`，输出仅为相对风险信号；接入真实抽检记录与历史物流 O-D 数据后，可运行 `safebasket calibrate`（全国→省→市三级 Beta-Binomial 经验贝叶斯收缩，Morris 1983，DOI `10.1080/01621459.1983.10477920`；结合训练折内滚动选优的双时间尺度时间衰减 `baseline_half_life_days` 与双起点竞争风险 EM 去混叠；对 `event_hazard_scale >= 0` 施加零中心正则化与 BIC 复杂度守卫，仅在跨度 ≥240 天且不合格数 ≥30 时拟合季节谐波；直连边覆盖率低于 80% 时自动切换为多跳出向可达 KL 校准且设置最小 Dirichlet 先验质量防稀疏边过拟合；有效信息充足时执行时间分块 3 折 OOF 单调 Beta 校准，Kull 等，*AISTATS* 2017，PMLR 54:623–631）。使用严格因果 `as_of_events` 与按 `observed_date` 过滤的滚动原点交叉验证（Tashman，*IJF* 2000，DOI `10.1016/S0169-2070(00)00065-0`）计算严格适当评分规则：Log-Loss、Brier Score、Murphy 分解（Murphy 1973，DOI `10.1175/1520-0450(1973)012<0595:ANVPOT>2.0.CO;2`；Gneiting & Raftery 2007，DOI `10.1198/016214506000001437`）、BSS、ECE、ROC-AUC、PR-AUC 与 Top-10% 抽检提升倍数。
+- **EM 去混叠双时间尺度经验贝叶斯与后验校准**：无校准产物时，`meta.calibration_status` 为 `uncalibrated`，输出仅为相对风险信号；接入真实抽检记录与历史物流 O-D 数据后，可运行 `safebasket calibrate`（全国→省→市三级 Beta-Binomial 经验贝叶斯收缩，Morris 1983，DOI `10.1080/01621459.1983.10477920`；结合训练折内滚动选优的双时间尺度时间衰减 `baseline_half_life_days` 与双起点竞争风险 EM 去混叠；对 `event_hazard_scale >= 0` 施加零中心正则化与 BIC 复杂度守卫，仅在跨度 ≥240 天且不合格数 ≥30 时拟合季节谐波；提供物流记录时重新估计流向核，回测中只用截止日之前的物流；有效信息充足时执行时间分块 3 折 OOF 单调 Beta 校准，Kull 等，*AISTATS* 2017，PMLR 54:623–631）。使用严格因果 `as_of_events` 与按 `observed_date` 过滤的滚动原点交叉验证（Tashman，*IJF* 2000，DOI `10.1016/S0169-2070(00)00065-0`）计算严格适当评分规则：Log-Loss、Brier Score、Murphy 分解（Murphy 1973，DOI `10.1175/1520-0450(1973)012<0595:ANVPOT>2.0.CO;2`；Gneiting & Raftery 2007，DOI `10.1198/016214506000001437`）、BSS、ECE、ROC-AUC、PR-AUC 与 Top-10% 抽检提升倍数。
 
 ```sh
 uv run safebasket calibrate --events events.json --inspections inspections.jsonl --logistics flows.jsonl --out calibration.json
@@ -75,7 +78,8 @@ uv run safebasket run --calibration calibration.json --skip-llm
 uv run python scripts/fetch_real_inspections.py --max-pages 20
 uv run python scripts/benchmark_risk_model.py --folds 4
 uv run python scripts/benchmark_risk_model.py --synthetic
-uv run python scripts/build_cold_chain_graph.py
+uv run python scripts/build_freight_matrix.py
+uv run python scripts/fit_flow_kernels.py
 uv run ruff check && uv run ruff format --check
 uv run mypy && uv run lint-imports
 uv run pytest -q
@@ -92,13 +96,32 @@ uv run pytest -q
 | 模型 | Log-loss ↓ | Brier ↓ | ROC-AUC ↑ | PR-AUC ↑ | Top 10% 提升倍数 ↑ |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 迭代前校准模型（`01ee7d7`） | 0.048847 | 0.008971 | 0.7237 | 0.02715 | 3.147 |
-| 当前校准模型 | 0.048841 | 0.008971 | 0.7237 | 0.02715 | 3.147 |
-| 当前校准模型含物流 | 0.048846 | 0.008971 | 0.7240 | 0.02703 | 3.147 |
+| 校准模型（合成图，`f4662a8`） | 0.048841 | 0.008971 | 0.7237 | 0.02715 | 3.147 |
+| 校准模型（当前流向核） | 0.048841 | 0.008971 | 0.7237 | 0.02715 | 3.147 |
 | LightGBM | 0.049097 | 0.009001 | 0.7247 | 0.02522 | 3.493 |
 
-半衰期选择的验证城市如果未出现在训练期，回退到训练期的省级或全国先验，不继承完整样本的统计量。Beta 校准参考 [TimeSeriesSplit](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.TimeSeriesSplit.html) 的扩展窗口做法，按不同通告日期分四块，首块预热，其后三块只用更早的抽检标签拟合。日期不等间隔，各块并不代表相同的天数。更新模型后请重新生成校准文件。
+两种流向模型的抽检概率相同，因为校准把事件项的系数压到接近 0：现有事件不能预测这些城市的常规抽检合格率。因此本表不能证明风险指数变准，流向核的改进由下一节检验。
 
 相对 `01ee7d7`，按 43 个测试通告日期整组配对重采样（NumPy `default_rng(42)`，20,000 次），平均 Log-loss 差为 −0.00000576，探索性 95% 百分位区间 [−0.00002328, +0.00000809]。不同日期可能相关，且该数据曾用于模型选择，不能视为独立验证。
+
+### 流向核检验
+
+留出一个目的省，用其余省的批次估计参数，再预测该省每批货的来源城市。数值为平均每批对数似然，越高越好；7 省等权平均。42,066 批，340 个候选城市。
+
+| 模型 | 留出省份 |
+| --- | ---: |
+| 均匀猜测 | −5.826 |
+| 此前的合成图多跳模型 | −5.420 |
+| 广义成本幂律 + 同省偏好 | −4.793 |
+| 当前模型 | −4.617 |
+
+`data_ref/real_inspections/events.jsonl` 中有 270 个点名目的地的「事件 × 储运类别」组合，来源与上述批次零重叠。真实来源城市在 339 个候选中的平均百分位（AUC）由 0.804 升至 0.834，平均对数似然由 −5.533 升至 −5.285。
+
+- 提升主要来自模型结构。把 OSM 广义成本换成直线距离，留出省份得分相差不到 0.01；OSM 数据主要改善运输天数、铁路可达性和路线说明。
+- 降权方式和收缩强度按留出省份得分选定，该得分因此偏乐观。选型时也看过事件集结果，它不是完全未见的检验集。
+- 批次只覆盖 7 个目的省，其他省的供给强度主要依赖人口、枢纽和省级收缩。「标称产地」是生产企业所在地，不一定是最后发货地。
+
+半衰期选择的验证城市如果未出现在训练期，回退到训练期的省级或全国先验，不继承完整样本的统计量。Beta 校准参考 [TimeSeriesSplit](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.TimeSeriesSplit.html) 的扩展窗口做法，按不同通告日期分四块，首块预热，其后三块只用更早的抽检标签拟合。日期不等间隔，各块并不代表相同的天数。更新模型后请重新生成校准文件。
 
 ### 持续出货和加工链
 
@@ -123,7 +146,7 @@ distribution_plan:
 
 ### 查封衰减敏感性
 
-`uv run python scripts/check_seizure_sensitivity.py evt_20261212_230100_509ec8e49b57 2026-12-16` 单独回放哈尔滨屠宰事件的一条报道，窗口为 12 月 2–30 日。固定路线、货架期等参数，对比逐市证据、统一衰减和无衰减，不叠加可能重复的其他报道。输出是单事件相对信号，不是概率或已确认流向；0.05 仅为对照阈值。默认策略与旧策略下峰值达到阈值的均为 33 个建模城市。当前抽检目标集没有哈尔滨、临沂、日照三市记录，不能据此拟合个案修正系数。
+`uv run python scripts/check_seizure_sensitivity.py evt_20261212_230100_509ec8e49b57 2026-12-16` 单独回放哈尔滨屠宰事件的一条报道，窗口为 12 月 2–30 日。固定路线、货架期等参数，对比逐市证据、统一衰减和无衰减，不叠加可能重复的其他报道。输出是单事件相对信号，不是概率或已确认流向；0.05 仅为对照阈值。默认策略与旧策略下峰值达到阈值的均为 47 个建模城市，不衰减时为 77 个。当前抽检目标集没有哈尔滨、临沂、日照三市记录，不能据此拟合个案修正系数。
 
 - 参考 [21 CFR § 7.42(b)(3)](https://www.law.cornell.edu/cfr/text/21/7.42) 区分召回通知与收货方实际处置。只对报道点名的外销地单独判断，不用源头查封替代该地处置。未获确认时仍按运输和货架期衰减；本地和推测流向保留原假设。该规则是建模假设，不是对召回效果的实测。
 - 在 `data_ref/manual_overrides.yaml` 的 `add_events` 或导入的 `Report` 中，人工核实处置覆盖相应批次后，可用 `destination_control_sources` 指定「六位目的地代码 → 对应 `media_sources` 的 URL」。从该来源的公开日开始衰减。默认留空；仅封存部分库存、要求召回或报道未明确范围时不填写。程序校验地点和来源关联，不核实原文内容。
