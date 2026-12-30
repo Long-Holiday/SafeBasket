@@ -231,6 +231,65 @@ def renewal_psi_scalar(
     return psi
 
 
+def _arrival_params(
+    event: ActiveEvent,
+    routes: list[Propagation],
+    params: Parameters,
+    transit_variances: list[float] | None,
+) -> tuple[Vector, Vector]:
+    dt = np.array([p.estimated_transit_days for p in routes], dtype=np.float64)[:, None]
+    hops = np.array([max(1, len(p.path_cities) - 1) for p in routes], dtype=np.float64)[:, None]
+    var_path = (
+        np.zeros((len(routes), 1), dtype=np.float64)
+        if transit_variances is None
+        else np.maximum(0.0, np.asarray(transit_variances, dtype=np.float64)[:, None])
+    )
+    mean = dt + params.supply_levels[event.supply_chain_level].dist_lag_days
+    base_shape = np.minimum(5.0, 2.5 * np.sqrt(hops))
+    shape = np.clip((mean**2) / ((mean**2) / base_shape + var_path), 1.5, 6.0)
+    return mean, shape
+
+
+def _control_decay(
+    event: ActiveEvent, routes: list[Propagation], today: date, floor: float, half_life: float
+) -> Vector:
+    controls = [event.control_date(route.target_adcode) for route in routes]
+    ages = np.array([(today - d).days if d else -np.inf for d in controls])
+    elapsed = np.maximum(0.0, np.arange(-TODAY, TODAY + 1, dtype=np.float64) + ages[:, None])
+    return np.asarray(floor + (1.0 - floor) * np.exp2(-elapsed / half_life), dtype=np.float64)
+
+
+def unresolved_floor(
+    event: ActiveEvent,
+    storage: Storage,
+    routes: list[Propagation],
+    params: Parameters,
+    today: date,
+    transit_variances: list[float] | None = None,
+    seizure_scale: float = 1.0,
+) -> Vector:
+    rule = params.persistence
+    share = rule.severity_share[event.hazard_severity] * rule.level_share[event.supply_chain_level]
+    if event.distribution_plan or share == 0.0:
+        return np.zeros((len(routes), 2 * TODAY + 1), dtype=np.float64)
+    age = np.maximum(
+        0.0,
+        np.arange(-TODAY, TODAY + 1, dtype=np.float64) + (today - event.release_start).days,
+    )
+    mean, shape = _arrival_params(event, routes, params, transit_variances)
+    half_life = effective_seizure_half_life(event, storage, params, seizure_scale=seizure_scale)
+    weights = np.array([p.transfer_weight for p in routes], dtype=np.float64)[:, None]
+    return np.asarray(
+        event_strength(event, storage, params)
+        * weights
+        * share
+        * gammainc(shape, shape * age / mean)
+        * np.exp2(-age / rule.half_life_days)
+        * _control_decay(event, routes, today, rule.controlled_share, half_life),
+        dtype=np.float64,
+    )
+
+
 def impulse(
     event: ActiveEvent,
     storage: Storage,
@@ -244,23 +303,13 @@ def impulse(
 ) -> Vector:
     cfg = params.storages[storage]
     level = event.supply_chain_level
-    offsets = np.arange(-TODAY, TODAY + 1, dtype=np.float64)
     days = event.distribution_plan.release.days if event.distribution_plan else 1
     age = (
         np.arange(-TODAY - days + 1, TODAY + 1, dtype=np.float64)
         + (today - event.release_start).days
     )
-    dt = np.array([p.estimated_transit_days for p in routes], dtype=np.float64)[:, None]
     weights = np.array([p.transfer_weight for p in routes], dtype=np.float64)[:, None]
-    hops = np.array([max(1, len(p.path_cities) - 1) for p in routes], dtype=np.float64)[:, None]
-    var_path = (
-        np.zeros((len(routes), 1), dtype=np.float64)
-        if transit_variances is None
-        else np.maximum(0.0, np.asarray(transit_variances, dtype=np.float64)[:, None])
-    )
-    mean = dt + params.supply_levels[level].dist_lag_days
-    base_shape = np.minimum(5.0, 2.5 * np.sqrt(hops))
-    shape = np.clip((mean**2) / ((mean**2) / base_shape + var_path), 1.5, 6.0)
+    mean, shape = _arrival_params(event, routes, params, transit_variances)
     lam = cfg.weibull_scale_lambda_days * shelf_scale
     p0 = _single_cohort_vec(age[None, :], shape, mean, cfg.weibull_shape_beta, lam)
     if days > 1:
@@ -277,11 +326,8 @@ def impulse(
     else:
         psi = p0
     if event.is_seized_or_recalled or event.destination_control_sources:
-        controls = [event.control_date(route.target_adcode) for route in routes]
-        ages = np.array([(today - d).days if d else -np.inf for d in controls])
-        elapsed = np.maximum(0.0, offsets + ages[:, None])
         floor = cfg.seizure_residual_floor[level]
         half_life = effective_seizure_half_life(event, storage, params, seizure_scale=seizure_scale)
-        psi *= floor + (1.0 - floor) * np.exp2(-elapsed / half_life)
+        psi *= _control_decay(event, routes, today, floor, half_life)
     strength = event_strength(event, storage, params, media_elasticity=media_elasticity)
     return np.asarray(np.clip(strength * weights * psi, 0.0, SOFT_CAP_CEILING), dtype=np.float64)

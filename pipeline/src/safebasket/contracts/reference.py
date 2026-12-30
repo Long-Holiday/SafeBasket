@@ -77,6 +77,25 @@ class MediaCoverageParams(Contract):
     max_log_ratio: float = Field(default=3.5, gt=0.0, le=6.0)
 
 
+class Persistence(Contract):
+    severity_share: dict[int, Unit] = {1: 0.0, 2: 0.15, 3: 0.40, 4: 0.75, 5: 0.90}
+    level_share: dict[Level, Unit] = {"L1": 0.0, "L2": 0.40, "L3": 1.0, "L4": 1.0}
+    half_life_days: PositiveFloat = 45.0
+    controlled_share: Unit = 0.60
+
+    @model_validator(mode="after")
+    def monotonic(self) -> Self:
+        if set(self.severity_share) != set(range(1, 6)) or set(self.level_share) != set(LEVELS):
+            raise ValueError("Incomplete persistence table")
+        for shares in (
+            [self.severity_share[i] for i in range(1, 6)],
+            [self.level_share[level] for level in LEVELS],
+        ):
+            if shares != sorted(shares):
+                raise ValueError("persistence must be non-decreasing in severity and level")
+        return self
+
+
 class Parameters(Contract):
     schema_version: Literal["1.0"]
     severity_base: dict[int, Unit]
@@ -101,6 +120,7 @@ class Parameters(Contract):
     pre_exposure_volume_exp: float = Field(default=0.30, ge=0, le=1.0)
     secondary_redistribution: bool = True
     media_coverage: MediaCoverageParams = Field(default_factory=MediaCoverageParams)
+    persistence: Persistence = Field(default_factory=Persistence)
 
     @model_validator(mode="after")
     def complete(self) -> Self:

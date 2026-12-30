@@ -1,7 +1,7 @@
 import math
 from collections import defaultdict
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 
 import numpy as np
@@ -28,7 +28,7 @@ from safebasket.contracts.reference import NATION, City, Edge, Parameters, Stora
 
 from .distribution import ReleaseFlow, release_flows
 from .graph_diffusion import Network
-from .impulse_curve import Vector, impulse
+from .impulse_curve import Vector, impulse, unresolved_floor
 
 EXPLANATION_SCORE_FLOOR = 5
 
@@ -37,8 +37,13 @@ EXPLANATION_SCORE_FLOOR = 5
 class Impact:
     event: ActiveEvent
     propagation: Propagation
-    values: Vector
+    physical: Vector
     flow: ReleaseFlow | None = None
+    unresolved: Vector = field(default_factory=lambda: np.zeros(2 * TODAY + 1))
+
+    @property
+    def values(self) -> Vector:
+        return np.maximum(self.physical, self.unresolved)
 
     @property
     def released(self) -> ActiveEvent:
@@ -193,7 +198,7 @@ def series_for(
         and adcode is not None
         and today is not None
     ):
-        hazard_today = float(-np.log1p(-values[:, TODAY]).sum())
+        hazard_today = -math.fsum(math.log1p(-i.physical[TODAY]) for i in impacts)
         scaled_hazard_today = fitted.event_hazard_scale * hazard_today**fitted.event_hazard_power
         calibrated_fail_prob, baseline_fail_prob, fail_prob_ci90, risk_ratio = _calibrate_series(
             adcode, today, scaled_hazard_today, fitted
@@ -247,8 +252,27 @@ class Forecast:
                 seizure_scale=fitted.seizure_scale if fitted else 1.0,
                 media_elasticity=fitted.media_hazard_weight if fitted else None,
             )
-            for (code, item), row in zip(spread.items(), values, strict=True):
-                yield code, storage, Impact(source, item.propagation, row * flow.fraction, flow)
+            floors = unresolved_floor(
+                event,
+                storage,
+                routes,
+                self.network.params,
+                self.today,
+                transit_variances=variances,
+                seizure_scale=fitted.seizure_scale if fitted else 1.0,
+            )
+            for (code, item), row, floor in zip(spread.items(), values, floors, strict=True):
+                yield (
+                    code,
+                    storage,
+                    Impact(
+                        source,
+                        item.propagation,
+                        row * flow.fraction,
+                        flow,
+                        floor * flow.fraction,
+                    ),
+                )
 
     def significant_today(self, event: ActiveEvent) -> bool:
         return any(i.values[TODAY] >= 0.01 for _, _, i in self.impacts(event))

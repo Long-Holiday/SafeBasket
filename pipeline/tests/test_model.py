@@ -31,6 +31,7 @@ from safebasket.model.impulse_curve import (
     media_coverage_score,
     pre_exposure_window,
     renewal_psi_scalar,
+    unresolved_floor,
 )
 from safebasket.model.risk_fusion import Forecast, fuse, percentages
 from safebasket.publish.emitter import band, reach_of
@@ -135,6 +136,8 @@ def test_ttl_retains_only_significant_tail(report, refs):
     event.is_seized_or_recalled = False
     assert aggregate([event], [], set(), today, forecast.significant_today) == [event]
     event.foods = event.foods[1:]
+    assert aggregate([event], [], set(), today, forecast.significant_today) == [event]
+    event.hazard_severity = 1
     assert not aggregate([event], [], set(), today, forecast.significant_today)
 
 
@@ -346,6 +349,64 @@ def test_severe_massive_l3_pork_reaches_high_risk_and_radiates(refs):
     assert by_code["230100"].scores[19] >= 3
     for neighbor in ("231200", "230600", "220100"):
         assert max(by_code[neighbor].scores) >= 10
+
+
+def test_unresolved_severe_scandal_outranks_label_fraud_after_coverage_stops(refs):
+    cities, edges, params = refs
+    today = date(2026, 12, 30)
+
+    def event(name, storage, severity, level, incident, volume=None, seized=None):
+        return activate(
+            Report(
+                title_concise=f"{name}事件",
+                incident_date=incident,
+                exposure_or_seizure_date=seized,
+                is_seized_or_recalled=bool(seized),
+                foods=[Food(name=name, mention=name, storage=storage)],
+                hazard_type="test",
+                hazard_severity=severity,
+                supply_chain_level=level,
+                origin_location=cities["230100"].location(),
+                explicit_destinations=[],
+                involved_volume_kg=volume,
+                volume_tier="small_under_100kg",
+                plain_summary_for_elderly=f"测试{name}。",
+                confidence=0.9,
+                media_sources=[
+                    Source(media="财新网", url=f"https://example.org/{name}", published_at=incident)
+                ],
+            )
+        )
+
+    pork_day = date(2026, 12, 11)
+    seized = date(2026, 12, 12)
+    foods = {"猪肉": "chilled", "猪内脏": "perishable"}
+    pork = [event(n, s, 4, "L3", pork_day, 917_400.0, seized) for n, s in foods.items()]
+    rice = event("大米", "ambient", 1, "L4", date(2026, 12, 21))
+    series = next(
+        curves
+        for city, curves, _ in Forecast(cities, edges, params, today).compute([*pork, rice])
+        if city.adcode == "230100"
+    )
+    for food in foods:
+        assert all(p > r for p, r in zip(series[food].scores, series["大米"].scores, strict=True))
+        assert series[food].today_score > 1.5 * series["大米"].today_score
+
+    route = [Network(*refs).spread(pork[0], "chilled")["230100"]]
+    by_severity = [
+        unresolved_floor(
+            pork[0].model_copy(update={"hazard_severity": s}), "chilled", route, params, today
+        )[0, TODAY:]
+        for s in range(1, 6)
+    ]
+    assert not by_severity[0].any()
+    assert all((a < b).all() for a, b in zip(by_severity, by_severity[1:], strict=False))
+    assert (np.diff(by_severity[3]) < 0).all()
+
+    bad = params.model_dump()
+    bad["persistence"]["severity_share"][4] = 0.1
+    with pytest.raises(ValueError, match="persistence"):
+        Parameters.model_validate(bad)
 
 
 def test_secondary_redistribution_and_no_backtracking(report, refs):

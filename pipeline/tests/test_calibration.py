@@ -81,6 +81,13 @@ def test_zero_calibration_coefficient_does_not_hide_reported_exposure(report, re
     assert series.today_score == 40 and event.event_id in traces
     assert "缺少当地处置确认" in series.point_explanations[14][0].reason
 
+    fitted.event_hazard_scale = 1.0
+    physical = series_for(impacts, "冻猪肉", {}, "140100", event.incident_date, fitted)
+    impacts[0].unresolved = np.full(29, 0.7)
+    cautious = series_for(impacts, "冻猪肉", {}, "140100", event.incident_date, fitted)
+    assert (physical.today_score, cautious.today_score) == (40, 70)
+    assert cautious.calibrated_fail_prob == physical.calibrated_fail_prob
+
 
 def test_inner_fold_cannot_inherit_unseen_province_or_city(refs):
     cities, _, _ = refs

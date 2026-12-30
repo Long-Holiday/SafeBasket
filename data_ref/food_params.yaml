@@ -35,6 +35,12 @@ media_coverage:
   min_log_ratio: -0.5
   max_log_ratio: 3.5
 
+persistence:   # 未证实清零的系统性事件残余，不随保质期或报道减少归零
+  severity_share: {1: 0.0, 2: 0.15, 3: 0.40, 4: 0.75, 5: 0.90}
+  level_share: {L1: 0.0, L2: 0.40, L3: 1.0, L4: 1.0}
+  half_life_days: 45.0
+  controlled_share: 0.60
+
 supply_levels:
   L1: {max_hops: 0, max_km: 0, diffusion_gain: 0, dist_lag_days: 0.2, explicit_floor: 0, explicit_gain: 0, cutoff: 0, pre_exposure_days: 1.0}
   L2: {max_hops: 1, max_km: 250, diffusion_gain: 0.55, dist_lag_days: 0.8, explicit_floor: 0.55, explicit_gain: 0.70, cutoff: 0.04, pre_exposure_days: 2.5}
