@@ -230,7 +230,7 @@ def _market_state(
     age = offsets + (today - event.release_start).days
     dt = np.array([p.estimated_transit_days for p in routes], dtype=np.float64)[:, None]
     mean = dt + params.supply_levels[event.supply_chain_level].dist_lag_days
-    hops = np.array([len(p.path_cities) - 1 for p in routes], dtype=np.float64)[:, None]
+    hops = np.array([1.0 + p.redistribution_share for p in routes], dtype=np.float64)[:, None]
     variance = (
         np.zeros_like(mean)
         if transit_variances is None

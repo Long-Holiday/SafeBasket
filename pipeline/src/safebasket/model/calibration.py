@@ -345,7 +345,7 @@ class _EventTerm:
     dt: float
     weight: float
     var_path: float
-    hops: int
+    hops: float
     dist_lag: float
     beta: float
     lam_base: float
@@ -367,7 +367,7 @@ def _prepare_terms(
 ) -> list[list[_EventTerm]]:
     cfg = params.storages[storage]
     by_date: dict[date, list[ReleaseFlow]] = {}
-    spread_cache: dict[tuple[str, int], dict[str, tuple[float, float, float, int]]] = {}
+    spread_cache: dict[tuple[str, int], dict[str, tuple[float, float, float, float]]] = {}
     unique_dates = sorted({r.inspection_date for r in records})
     for d in unique_dates:
         by_date[d] = [
@@ -390,7 +390,7 @@ def _prepare_terms(
                         item.propagation.transfer_weight,
                         item.propagation.estimated_transit_days,
                         item.transit_variance,
-                        max(1, len(item.propagation.path_cities) - 1),
+                        1.0 + item.propagation.redistribution_share,
                     )
                     for code, item in spread.items()
                 }

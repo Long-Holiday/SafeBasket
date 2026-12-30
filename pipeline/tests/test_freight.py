@@ -1,13 +1,14 @@
 import json
 import math
+from itertools import permutations
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from safebasket.contracts.calibration import LogisticsFlowRecord
+from safebasket.contracts.event import ActiveEvent
 from safebasket.contracts.freight import FreightMatrix
-from safebasket.contracts.output import Propagation
 from safebasket.contracts.reference import STORAGES
 from safebasket.model.flow_kernel import (
     fit_kernels,
@@ -17,11 +18,13 @@ from safebasket.model.flow_kernel import (
 )
 from safebasket.model.freight import FreightCosts
 from safebasket.model.graph_diffusion import (
+    Delivery,
     Network,
-    SpreadPath,
     arrival_probability,
     merge_arrivals,
 )
+from safebasket.model.impulse_curve import event_signal
+from safebasket.state.deduplicator import activate
 
 REF = Path(__file__).parents[2] / "data_ref"
 
@@ -102,22 +105,80 @@ def test_route_follows_the_road_through_transit_hubs(refs):
     assert len(route) > 2 and sum(legs) <= 1.12 * direct
 
 
-def test_converging_arrivals_keep_the_mixture_moments():
-    def path(days, weight, variance):
-        return SpreadPath(
-            Propagation(
-                relation="inferred",
-                path_cities=["甲"],
-                estimated_transit_days=days,
-                transfer_weight=weight,
-            ),
-            variance,
-        )
+def test_converging_routes_share_one_shipment_budget_and_ignore_merge_order():
+    paths = [Delivery(0.1, 0.2, 1), Delivery(0.3, 0.1, 4, "B"), Delivery(0.1, 0.1, 7, "C")]
+    merged = merge_arrivals(paths, 6, 1, 0.8)
+    for order in permutations(paths):
+        assert merge_arrivals(list(order), 6, 1, 0.8) == merged
+    assert merged.weight == pytest.approx(0.8 * 3 / 4)
+    weights = np.array([0.32, 0.46, 0.22])
+    days = np.array([1, 4, 7])
+    assert merged.via == "B"
+    assert merged.days == pytest.approx(weights @ days)
+    assert merged.variance == pytest.approx(weights @ (days - merged.days) ** 2)
+    assert merged.redistribution_share == pytest.approx(0.68)
+    unknown = merge_arrivals(paths, 0, 1, 0.8)
+    assert unknown.weight == pytest.approx(0.4)
+    assert unknown.days == pytest.approx(3.25)
 
-    merged = merge_arrivals(path(1.0, 0.3, 0.0), path(4.0, 0.1, 0.4))
-    assert merged.propagation.estimated_transit_days == pytest.approx(1.75)
-    assert merged.transit_variance == pytest.approx(0.25 * 0.4 + 0.75 * 0.25 * 9.0)
-    assert merged.propagation.transfer_weight == pytest.approx(0.37)
+
+def test_real_relay_flows_conserve_shipments_and_charge_handling_once(refs):
+    net = Network(*refs)
+    local = refs[2].supply_levels["L2"]
+    saw_convergence = False
+    for line in (REF / "real_inspections/events.jsonl").read_text().splitlines():
+        event = ActiveEvent.model_validate_json(line)
+        origin = event.origin_location.adcode
+        named = {d.adcode for d in event.explicit_destinations} - {origin}
+        if not named or origin not in net.index or event.supply_chain_level not in ("L3", "L4"):
+            continue
+        for storage in event.storages:
+            direct = net.reach(origin, storage, event.supply_chain_level)
+            deliveries = net._deliveries(event, storage, named)
+            saw_convergence |= any(len(paths) > 2 for paths in deliveries.values())
+            for hub in named:
+                (retained,) = deliveries[hub]
+                onward = [
+                    (code, p) for code, paths in deliveries.items() for p in paths if p.via == hub
+                ]
+                assert retained.shipment_share + math.fsum(
+                    p.shipment_share for _, p in onward
+                ) == pytest.approx(direct[hub].export_share, abs=1e-14)
+                for code, path in onward:
+                    assert code not in named and code != origin
+                    edge = net.reach(hub, storage, "L2")[code]
+                    distance = -math.log(direct[hub].export_share) - math.log(
+                        local.diffusion_gain * edge.export_share
+                    )
+                    assert path.shipment_share == pytest.approx(math.exp(-distance))
+                    assert path.days == pytest.approx(
+                        direct[hub].days + local.dist_lag_days + edge.days
+                    )
+    assert saw_convergence
+
+
+def test_display_waypoints_do_not_change_arrival_or_exposure(report, refs, now, monkeypatch):
+    event = activate(report)
+    net = Network(*refs)
+    original = net.spread_with_variance(event, "frozen")
+    monkeypatch.setattr(net, "route", lambda origin, target: (origin, target))
+    simplified = net.spread_with_variance(event, "frozen")
+    assert original.keys() == simplified.keys()
+    assert (
+        original["140100"].propagation.path_cities != simplified["140100"].propagation.path_cities
+    )
+
+    def signals(spread):
+        return event_signal(
+            event,
+            "frozen",
+            [p.propagation for p in spread.values()],
+            refs[2],
+            now.date(),
+            [p.transit_variance for p in spread.values()],
+        ).values
+
+    np.testing.assert_array_equal(signals(original), signals(simplified))
 
 
 def test_kernel_predicts_sources_of_provinces_it_never_saw(refs, batches):

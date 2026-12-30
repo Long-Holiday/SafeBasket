@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -21,6 +21,23 @@ MAX_WAYPOINTS = 2
 class SpreadPath:
     propagation: Propagation
     transit_variance: float
+
+
+@dataclass(frozen=True)
+class Delivery:
+    shipment_share: float
+    exposure: float
+    days: float
+    via: str | None = None
+
+
+@dataclass(frozen=True)
+class Arrival:
+    weight: float
+    days: float
+    variance: float
+    via: str | None
+    redistribution_share: float
 
 
 @dataclass(frozen=True)
@@ -49,24 +66,26 @@ def arrival_probability(expected_shipments: float, clustering: float) -> float:
     return float(-math.expm1(-clustering * math.log1p(expected_shipments / clustering)))
 
 
-def merge_arrivals(first: SpreadPath, second: SpreadPath) -> SpreadPath:
-    a, b = first.propagation, second.propagation
-    lead = a if a.transfer_weight >= b.transfer_weight else b
-    share = a.transfer_weight / (a.transfer_weight + b.transfer_weight)
-    gap = a.estimated_transit_days - b.estimated_transit_days
-    return SpreadPath(
-        lead.model_copy(
-            update={
-                "transfer_weight": min(
-                    0.95, 1.0 - (1.0 - a.transfer_weight) * (1.0 - b.transfer_weight)
-                ),
-                "estimated_transit_days": b.estimated_transit_days + share * gap,
-            }
-        ),
-        share * first.transit_variance
-        + (1.0 - share) * second.transit_variance
-        + share * (1.0 - share) * gap**2,
-    )
+def merge_arrivals(
+    paths: list[Delivery], shipments: float, clustering: float, explicit_floor: float
+) -> Arrival:
+    mass = math.fsum(p.shipment_share for p in paths)
+    shipment_signal = explicit_floor * arrival_probability(shipments * mass, clustering)
+    exposure = math.fsum(p.exposure for p in paths)
+    weight = max(min(0.95, exposure), shipment_signal)
+    if len(paths) == 1:
+        path = paths[0]
+        return Arrival(weight, path.days, 0.0, path.via, float(path.via is not None))
+    per_share = shipment_signal / mass if mass else 0.0
+    pairs = [(p, p.exposure + per_share * p.shipment_share) for p in paths]
+    total = math.fsum(w for _, w in pairs)
+    if total == 0.0:
+        return Arrival(0.0, 0.0, 0.0, None, 0.0)
+    lead = min(pairs, key=lambda pair: (-pair[1], pair[0].days, pair[0].via or ""))[0]
+    mean = math.fsum(w * p.days for p, w in pairs) / total
+    variance = math.fsum(w * (p.days - mean) ** 2 for p, w in pairs) / total
+    redistributed = math.fsum(w for p, w in pairs if p.via is not None) / total
+    return Arrival(weight, mean, variance, lead.via, redistributed)
 
 
 class Network:
@@ -172,76 +191,69 @@ class Network:
         if level == "L1":
             return result
         explicit = {d.adcode for d in event.explicit_destinations} - {origin}
-        gamma = self.params.diffusion_exponent
-        spill = event_spill_scale(event, self.params)
         shipments = (event.involved_volume_kg or 0.0) / self.params.shipment_payload_kg
-        anywhere = self.reach(origin, storage, "L4")
-        within = self.reach(origin, storage, level)
-        for target in sorted(within.keys() | explicit):
-            hit = within.get(target) or anywhere[target]
-            intensity = spill * hit.import_share**gamma
-            if target in explicit:
-                weight = max(rule.explicit_floor, min(0.95, rule.explicit_gain * intensity))
-            else:
-                arrival = arrival_probability(
-                    shipments * hit.export_share, self.params.shipment_clustering
-                )
-                weight = max(
-                    min(0.95, rule.diffusion_gain * intensity), rule.explicit_floor * arrival
-                )
-                if weight < rule.cutoff:
-                    continue
-            nodes = self.route(origin, target)
+        for target, paths in self._deliveries(event, storage, explicit).items():
+            arrival = merge_arrivals(
+                paths, shipments, self.params.shipment_clustering, rule.explicit_floor
+            )
+            if target not in explicit and arrival.weight < rule.cutoff:
+                continue
+            nodes = self.route(origin, arrival.via or target)
+            if arrival.via:
+                nodes = (*(code for code in nodes if code != target), target)
             result[target] = SpreadPath(
                 propagation=Propagation(
                     target_adcode=target,
+                    redistribution_share=arrival.redistribution_share,
                     relation="explicit_destination" if target in explicit else "inferred",
                     path_cities=[self.cities[n].short for n in nodes],
-                    estimated_transit_days=hit.days,
-                    transfer_weight=weight,
+                    estimated_transit_days=arrival.days,
+                    transfer_weight=paths[0].exposure if target in explicit else arrival.weight,
                 ),
-                transit_variance=0.0,
+                transit_variance=arrival.variance,
             )
-        if self.params.secondary_redistribution and level in ("L3", "L4"):
-            for dest in sorted(explicit):
-                self._redistribute(result, dest, explicit | {origin}, storage, spill)
         return result
 
-    def _redistribute(
-        self,
-        result: dict[str, SpreadPath],
-        dest: str,
-        settled: set[str],
-        storage: Storage,
-        spill: float,
-    ) -> None:
-        rule = self.params.supply_levels["L2"]
-        parent = result[dest].propagation
-        for code, hit in self.reach(dest, storage, "L2").items():
-            stop = self.cities[code].short
-            if code in settled or stop in parent.path_cities:
-                continue
-            weight = min(
-                0.95,
-                parent.transfer_weight
-                * rule.diffusion_gain
-                * spill
-                * hit.import_share**self.params.diffusion_exponent,
+    def _deliveries(
+        self, event: ActiveEvent, storage: Storage, explicit: set[str]
+    ) -> dict[str, list[Delivery]]:
+        origin = event.origin_location.adcode
+        level = event.supply_chain_level
+        rule = self.params.supply_levels[level]
+        spill = event_spill_scale(event, self.params)
+        within = self.reach(origin, storage, level)
+        paths: dict[str, list[Delivery]] = {}
+        for target in sorted(within.keys() | explicit):
+            hit = within.get(target) or self.reach(origin, storage, "L4")[target]
+            intensity = spill * hit.import_share**self.params.diffusion_exponent
+            exposure = rule.diffusion_gain * intensity
+            if target in explicit:
+                exposure = max(rule.explicit_floor, min(0.95, rule.explicit_gain * intensity))
+            mass = hit.export_share if target in within else 0.0
+            paths[target] = [Delivery(mass, exposure, hit.days)]
+        if not self.params.secondary_redistribution or level not in ("L3", "L4"):
+            return paths
+        local = self.params.supply_levels["L2"]
+        for hub in sorted(explicit):
+            parent = paths[hub][0]
+            forwarded = 0.0
+            for target, hit in self.reach(hub, storage, "L2").items():
+                if target in explicit or target not in paths:
+                    continue
+                transition = local.diffusion_gain * hit.export_share
+                forwarded += transition
+                paths[target].append(
+                    Delivery(
+                        parent.shipment_share * transition,
+                        parent.exposure * transition,
+                        parent.days + local.dist_lag_days + hit.days,
+                        hub,
+                    )
+                )
+            paths[hub][0] = replace(
+                parent, shipment_share=parent.shipment_share * (1.0 - forwarded)
             )
-            if weight < rule.cutoff:
-                continue
-            onward = SpreadPath(
-                Propagation(
-                    target_adcode=code,
-                    relation="inferred",
-                    path_cities=[*parent.path_cities, stop],
-                    estimated_transit_days=parent.estimated_transit_days + hit.days,
-                    transfer_weight=weight,
-                ),
-                0.0,
-            )
-            known = result.get(code)
-            result[code] = merge_arrivals(known, onward) if known else onward
+        return paths
 
     def spread(self, event: ActiveEvent, storage: Storage) -> dict[str, Propagation]:
         return {
