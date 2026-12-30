@@ -9,6 +9,7 @@ __pycache__/
 .import_linter_cache/
 .coverage
 .env
+web/.env*.local
 web/public/data/
 dist/
 node_modules/

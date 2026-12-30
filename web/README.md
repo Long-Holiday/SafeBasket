@@ -15,5 +15,11 @@ npm run lint && npm test && npm run build && npm run e2e
 - `src/shared/contract/risk.ts` 对应 `pipeline/src/safebasket/contracts/output.py`，`npm test` 会用真实后端产物核对两端。
 - `src/features/` 下各目录互不引用，只依赖 `src/shared/`，由 ESLint 检查。
 - `public/_headers` 声明缓存和内容安全策略，本地预览使用同一份策略。
-- `npm run map` 从[阿里云 DataV.GeoAtlas](https://datav.aliyun.com/portal/school/atlas/area_selector)获取当前提供的最新边界，结合 `data_ref/cities_340.json` 重新生成 `src/shared/geo/`，页面离线使用生成的快照。底图源自高德开放平台，官方标注 `areas_v3` 更新于 2021 年 5 月，仅供学习交流使用。
-- 台湾省（含钓鱼岛及其附属岛屿）、三沙市和海上界线只投影、不抽稀；右下角南海诸岛附图与主图共用边界，切换范围时保持可见。**该底图没有审图号，公开上线前应换成自然资源部标准地图服务的底图，或完成地图审核。**
+
+## 腾讯地图
+
+在[腾讯位置服务控制台](https://lbs.qq.com/dev/console/application/mine)申请开通 JavaScript API GL 的浏览器 Key，并设置开发和部署域名白名单。复制 `web/.env.example` 为 `web/.env.local`，填入 `VITE_TENCENT_MAP_KEY`，然后重启 `npm run dev`。部署时在 `npm run build` 前提供该变量。浏览器 Key 会随前端发布，不能填入服务端密钥或 SK。
+
+全国区域进入视口附近时才加载 JavaScript API GL，只使用底图、视野和坐标投影。风险点与事件连线由浏览器本地绘制。未配置 Key 时不请求腾讯服务，仍可查看排行和事件。地图需要联网，部署时应保留 `public/_headers` 中的 CSP 和 SDK 自带的版权与审图信息。
+
+`npm run map` 使用 `data_ref/cities_340.json` 离线生成 `src/shared/geo/cities.json`。340 城中心经纬度随搜索索引一起打包。点击地图时，在本地按球面距离选择最近的城市中心，然后读取本站 `/data/cities/{adcode}.json` 更新走势。这个结果不是行政区划归属；不调用逆地理编码或区划查询。底图加载仍受腾讯位置服务配额限制。

@@ -7,7 +7,7 @@
   },
   "scripts": {
     "data": "uv run --project ../pipeline --frozen safebasket run --simulation --ref-dir ../data_ref --out-dir public/data",
-    "map": "npm --prefix tools/atlas ci && node tools/atlas/build.mjs",
+    "map": "node scripts/build_cities.mjs",
     "dev": "vite",
     "build": "tsc && vite build && node scripts/check_budget.mjs",
     "preview": "vite preview",
@@ -25,6 +25,8 @@
     "@vitejs/plugin-react": "^6.4.0",
     "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "^7.1.1",
+    "pinyin-pro": "^3.29.5",
+    "tmap-gl-types": "^0.1.8",
     "typescript": "6.0",
     "typescript-eslint": "^8.79.0",
     "vite": "^8.4.6",

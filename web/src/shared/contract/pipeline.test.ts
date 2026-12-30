@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { expect, it } from "vitest";
-import atlas from "@/shared/geo/atlas.json";
-import { CITIES } from "@/shared/geo/cities";
+import { CITIES, nearestCity } from "@/shared/geo/cities";
 import { citySchema, eventsSchema, metaSchema, timelineSchema } from "./risk";
 
 const data = new URL("../../../public/data/", import.meta.url);
@@ -22,18 +22,16 @@ it("后端产物满足前端契约", () => {
   }
 });
 
-it("地图与城市索引覆盖参考表全部城市", () => {
+it("腾讯地图城市坐标与参考表逐城一致", () => {
   const source = new URL("../../../../data_ref/cities_340.json", import.meta.url);
-  const reference: { adcode: string }[] = JSON.parse(readFileSync(source, "utf8"));
-  const expected = reference.map((city) => city.adcode).sort();
-  expect(CITIES.map((city) => city.adcode).sort()).toEqual(expected);
-  expect(Object.keys(atlas.cities).sort()).toEqual(expected);
+  const reference = JSON.parse(readFileSync(source, "utf8"));
+  const point = ({ adcode, lat, lon }: { adcode: string; lat: number; lon: number }) => [adcode, lat, lon];
+  expect(CITIES).toHaveLength(340);
+  expect(CITIES.map(point)).toEqual(reference.map(point));
+  expect(gzipSync(JSON.stringify(CITIES)).byteLength).toBeLessThan(15 * 1024);
+  expect(CITIES.filter((c) => nearestCity(c.lat, c.lon) !== c)).toEqual([]);
 });
 
-it("全国图保留 DataV.GeoAtlas 的台湾省、钓鱼岛及其附属岛屿、三沙市和海上界线", () => {
-  const rings = (path: string) => path.match(/M[^M]+z/g)?.length ?? 0;
-  expect(rings(atlas.taiwan)).toBeGreaterThanOrEqual(11);
-  expect(rings(atlas.diaoyu)).toBeGreaterThanOrEqual(3);
-  expect(rings(atlas.cities["460300"])).toBeGreaterThanOrEqual(112);
-  expect(rings(atlas.seaLines)).toBe(10);
+it("高纬度选城使用球面距离而非经纬度差平方和", () => {
+  expect(nearestCity(49, 122.2).name).toBe("呼伦贝尔");
 });

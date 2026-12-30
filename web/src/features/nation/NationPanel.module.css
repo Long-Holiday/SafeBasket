@@ -43,8 +43,10 @@
 }
 .legend li[data-tone]::before {
   content: "";
-  width: 1.3rem;
-  height: 0.9rem;
+  border: 1px solid var(--ink-soft);
+  border-radius: 50%;
+  width: 0.8rem;
+  height: 0.8rem;
   background: var(--tone);
 }
 .legend li[data-tone="0"] {

@@ -9,6 +9,7 @@ import {
 } from "@/shared/contract/risk";
 import { bandOf } from "@/shared/contract/wording";
 import { cityOf, nickname } from "@/shared/geo/cities";
+import { mapConfigured } from "@/shared/geo/tencent";
 import { monthDay } from "@/shared/lib/date";
 import { BandBadge } from "@/shared/ui/BandBadge";
 import { EventFacts } from "@/shared/ui/EventFacts";
@@ -72,7 +73,7 @@ function EventDetail({ event, onPick }: { event: NationalEvent; onPick: (adcode:
 function Nation({ home, onCity, timeline, events }: Props & { timeline: Timeline; events: NationalEvent[] }) {
   const [food, setFood] = useState<string | null>(null);
   const [day, setDay] = useState(TODAY);
-  const [close, setClose] = useState(false);
+  const [view, setView] = useState({ close: false });
   const [picked, setPicked] = useState<string | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
   const [eventId, setEventId] = useState<string | null>(null);
@@ -94,43 +95,53 @@ function Nation({ home, onCity, timeline, events }: Props & { timeline: Timeline
             </button>
           ))}
         </div>
-        <div role="group" aria-label="地图范围" className={styles.segments}>
-          <button type="button" aria-pressed={!close} onClick={() => setClose(false)}>
-            全国
-          </button>
-          <button type="button" aria-pressed={close} onClick={() => setClose(true)}>
-            {regionName}周边
-          </button>
-        </div>
+        {mapConfigured && (
+          <div role="group" aria-label="地图范围" className={styles.segments}>
+            <button type="button" aria-pressed={!view.close} onClick={() => setView({ close: false })}>
+              全国
+            </button>
+            <button type="button" aria-pressed={view.close} onClick={() => setView({ close: true })}>
+              {regionName}周边
+            </button>
+          </div>
+        )}
       </div>
 
       <div className={styles.stage}>
         <div>
-          <ChinaMap
-            curves={curves}
-            day={day}
-            home={home}
-            active={hovered ?? picked}
-            close={close}
-            event={event}
-            onHover={setHovered}
-            onPick={setPicked}
-          />
-          <ul className={styles.legend} aria-label="图例">
-            {TONES.map((tone, index) => (
-              <li key={tone.label} data-tone={index}>
-                {tone.label}
-              </li>
-            ))}
-            <li>港澳台及省直管县暂无数据</li>
-          </ul>
-          <p className={styles.source}>
-            行政区划边界：
-            <a href="https://datav.aliyun.com/portal/school/atlas/area_selector" target="_blank" rel="noreferrer">
-              阿里云 DataV.GeoAtlas
-            </a>
-            （2021 年 5 月版）。底图源自高德开放平台，官方注明仅供学习交流使用。
-          </p>
+          {mapConfigured ? (
+            <>
+              <ChinaMap
+                curves={curves}
+                day={day}
+                home={home}
+                active={hovered ?? picked}
+                view={view}
+                event={event}
+                onHover={setHovered}
+                onPick={(adcode) => {
+                  setHovered(null);
+                  setPicked(null);
+                  onCity(adcode);
+                }}
+              />
+              <p className={styles.source}>点击地图，按最近的城市中心查看买菜建议和风险走势。</p>
+              <ul className={styles.legend} aria-label="图例">
+                {TONES.map((tone, index) => (
+                  <li key={tone.label} data-tone={index}>
+                    {tone.label}
+                  </li>
+                ))}
+                <li>港澳台及省直管县暂无数据</li>
+              </ul>
+              <p className={styles.source}>
+                底图：<a href="https://lbs.qq.com/" target="_blank" rel="noreferrer">腾讯位置服务</a>
+                {event && "。实线为报道点名，虚线为模型推算。"}
+              </p>
+            </>
+          ) : (
+            <p>未配置腾讯地图 Key，仍可按日期查看城市排行和事件。</p>
+          )}
           <DayPlayer dates={timeline.dates} day={day} onDay={setDay} />
         </div>
 
@@ -142,7 +153,7 @@ function Nation({ home, onCity, timeline, events }: Props & { timeline: Timeline
               <BandBadge band={bandOf(shownScore)} />
             </p>
             {shown.adcode === home ? (
-              <p className={styles.hint}>点地图上的城市，看它的分数</p>
+              <p className={styles.hint}>从排行中选一座城市，查看它的分数</p>
             ) : (
               <button type="button" onClick={() => onCity(shown.adcode)}>
                 看{shown.name}的买菜建议

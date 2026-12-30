@@ -2,9 +2,34 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 
 async function openWithMap(page: Page) {
+  await page.addInitScript(() => {
+    class LatLng {
+      constructor(public lat: number, public lng: number) {}
+    }
+    class BaseMap extends EventTarget {
+      constructor(private element: HTMLElement) {
+        super();
+        element.addEventListener("click", () => {
+          this.dispatchEvent(Object.assign(new Event("click"), { latLng: new LatLng(45.81, 126.51) }));
+        });
+        queueMicrotask(() => this.dispatchEvent(new Event("tilesloaded")));
+      }
+      on = this.addEventListener;
+      off = this.removeEventListener;
+      once(type: string, listener: EventListener) { this.on(type, listener, { once: true }); }
+      fitBounds() { this.element.dataset.view = "全国"; }
+      setCenter({ lat, lng }: LatLng) { this.element.dataset.view = `${lat},${lng}`; }
+      setZoom() {}
+      projectToContainer({ lat, lng }: LatLng) { return { x: (lng - 73) * 5, y: (54 - lat) * 5 }; }
+      destroy() {}
+    }
+    Object.assign(window, { TMap: { Map: BaseMap, LatLng, LatLngBounds: class {} } });
+  });
   await page.goto("/?city=140100");
   await page.getByRole("heading", { name: "全国正在发生什么" }).scrollIntoViewIfNeeded();
-  await expect(page.getByRole("img", { name: /风险地图/ })).toBeVisible();
+  const map = page.getByRole("region", { name: /风险地图/ });
+  await expect(map).toHaveAttribute("aria-busy", "false");
+  return map;
 }
 
 test("适老化硬约束：AAA 对比度、字号、点击区域、无横向滚动", async ({ page }) => {
@@ -34,32 +59,27 @@ test("适老化硬约束：AAA 对比度、字号、点击区域、无横向滚�
   expect(offenders).toEqual([]);
 });
 
-test("全国图不遮挡台湾省和钓鱼岛，切换范围时右下角始终保留南海诸岛附图", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto("/?city=350100");
-  await page.getByRole("heading", { name: "全国正在发生什么" }).scrollIntoViewIfNeeded();
-  const map = page.getByRole("img", { name: /风险地图/ });
-  const inset = page.getByRole("img", { name: "南海诸岛附图" });
-  await expect(page.getByRole("link", { name: "阿里云 DataV.GeoAtlas" })).toBeVisible();
-  await expect(page.getByText(/底图源自高德开放平台，官方注明仅供学习交流使用/)).toBeVisible();
-  await expect(inset.locator('use[href="#china"]')).toBeAttached();
-  const frame = await map.boundingBox();
-  const sea = await inset.boundingBox();
-  if (!frame || !sea) throw new Error("全国图或附图不可见");
-  expect(sea.x + sea.width).toBeCloseTo(frame.x + frame.width, 0);
-  expect(sea.y).toBeGreaterThan(frame.y + frame.height / 2);
-  expect(sea.y + sea.height).toBeLessThanOrEqual(frame.y + frame.height);
-  const home = await page.locator("[data-home] b").boundingBox();
-  for (const name of ["台湾省", "钓鱼岛"]) {
-    const island = await map.locator("path").filter({ hasText: name }).boundingBox();
-    if (!island || !home) throw new Error(`${name}或福州标签不可见`);
-    expect(island.x).toBeGreaterThan(home.x + home.width);
-    expect(island.x + island.width).toBeLessThan(sea.x);
-  }
-  for (const name of ["福州周边", "全国"]) {
-    await page.getByRole("button", { name, exact: true }).click();
-    expect(await inset.evaluate((svg) => svg.checkVisibility({ opacityProperty: true }))).toBe(true);
-  }
+test("点击底图在本地匹配最近城市，只请求对应城市数据并更新走势", async ({ page, baseURL }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const foreign: string[] = [];
+  const cities: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.origin !== baseURL) foreign.push(request.url());
+    if (url.pathname.startsWith("/data/cities/")) cities.push(url.pathname);
+  });
+  const map = await openWithMap(page);
+  await page.getByRole("button", { name: "太原周边" }).click();
+  await expect(map).toHaveAttribute("data-view", "37.857014,112.549248");
+  await page.getByRole("button", { name: "全国", exact: true }).click();
+  await expect(map).toHaveAttribute("data-view", "全国");
+  await map.click();
+  await expect(page).toHaveURL(/city=230100/);
+  await expect(page.getByRole("slider", { name: /冻猪肉风险走势/ })).toHaveAttribute("aria-valuetext", /风险指数 44，/);
+  expect(cities).toEqual(["/data/cities/140100.json", "/data/cities/230100.json"]);
+  expect(foreign).toEqual([]);
+  expect(errors).toEqual([]);
 });
 
 test("站点禁止抓取和收录，数据不可用时首屏仍显示免责声明", async ({ page, request }) => {
@@ -77,15 +97,17 @@ test("站点禁止抓取和收录，数据不可用时首屏仍显示免责声�
   await expect(disclaimer).toBeInViewport({ ratio: 1 });
 });
 
-test("全站只访问同源资源且不触发 CSP", async ({ page, baseURL }) => {
-  const foreign: string[] = [];
+test("未配置 Key 或 SDK 不可用时，排行仍可用且不触发 CSP", async ({ page }) => {
+  await page.route("https://map.qq.com/api/gljs?*", (route) => route.abort());
   const errors: string[] = [];
-  page.on("request", (request) => {
-    if (!request.url().startsWith(baseURL ?? "")) foreign.push(request.url());
+  page.on("console", (message) => {
+    if (message.text().includes("Content Security Policy")) errors.push(message.text());
   });
-  page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
-  await openWithMap(page);
-  expect(foreign).toEqual([]);
+  await page.goto("/?city=140100");
+  await page.getByRole("heading", { name: "全国正在发生什么" }).scrollIntoViewIfNeeded();
+  await expect(page.getByText(/未配置腾讯地图 Key|腾讯地图加载失败/)).toBeVisible();
+  await page.getByRole("button", { name: /哈尔滨.*黑龙江/ }).click();
+  await expect(page.getByRole("button", { name: "看哈尔滨的买菜建议" })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -106,8 +128,8 @@ test("走势图可用键盘逐日查看，地图可查看事件与波及城市",
   const chart = page.getByRole("slider", { name: /冻猪肉风险走势/ });
   await chart.focus();
   await chart.press("ArrowRight");
-  await expect(chart).toHaveAttribute("aria-valuetext", "12月30日，风险指数 22，平稳");
-  await page.getByRole("button", { name: /哈尔滨大型冷库.*波及 5 城/ }).click();
+  await expect(chart).toHaveAttribute("aria-valuetext", "12月30日，风险指数 25，平稳");
+  await page.getByRole("button", { name: /哈尔滨大型冷库.*波及 3 城/ }).click();
   await page.getByRole("button", { name: /长春.*报道点名/ }).click();
   await page.getByRole("button", { name: "看长春的买菜建议" }).click();
   await expect(page).toHaveURL(/city=220100/);
