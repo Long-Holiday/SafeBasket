@@ -157,24 +157,30 @@ def fit_empirical_bayes(
 def _estimate_outbound(
     obs_pairs: dict[tuple[str, str], float],
     cities: dict[str, City],
+    params: Parameters | None = None,
 ) -> dict[str, float]:
     total_obs = sum(obs_pairs.values())
     if total_obs <= 0:
         return {}
+    o_exp = params.flow_origin_exp if params is not None else 0.25
+    hub_boost = params.hub_capacity_boost if params is not None else 0.50
     obs_origins = {src for src, _ in obs_pairs}
-    prov_pop: dict[str, float] = defaultdict(float)
+    prov_weight: dict[str, float] = defaultdict(float)
     prov_out: dict[str, float] = defaultdict(float)
     for code in obs_origins:
-        prov_pop[code[:2]] += float(cities[code].population or 5_000_000)
+        city = cities[code]
+        pop = float(city.population or 5_000_000)
+        hi = 1.0 + hub_boost if city.hub else 1.0
+        prov_weight[code[:2]] += hi * ((pop / 5_000_000.0) ** o_exp)
     for (src, _), vol in obs_pairs.items():
         prov_out[src[:2]] += vol
-    total_pop = sum(prov_pop.values())
-    if total_pop <= 0 or not prov_out:
+    total_weight = sum(prov_weight.values())
+    if total_weight <= 0 or not prov_out:
         return {}
     prior_mass = 0.25 * total_obs / max(1, len(prov_out))
     overrides: dict[str, float] = {}
     for prov, vol in sorted(prov_out.items()):
-        expected = total_obs * (prov_pop[prov] / total_pop)
+        expected = total_obs * (prov_weight[prov] / total_weight)
         ratio = (vol + prior_mass) / (expected + prior_mass)
         overrides[prov] = round(min(1.6, max(0.5, ratio)), 4)
     return overrides
@@ -263,16 +269,14 @@ def _score_flow_candidate(
     r_scale: float,
 ) -> float:
     if not origin_folds:
-        mat = _prior_flow_matrix(
-            storage, cities, edges, params, overrides, mix, r_scale, base_net
-        )
+        mat = _prior_flow_matrix(storage, cities, edges, params, overrides, mix, r_scale, base_net)
         return _weighted_kl(mat, obs_by_origin)
     fold_kl = 0.0
     for holdout in origin_folds:
         train_pairs = {
             (s, d): v for (s, d), v in obs_pairs.items() if base_net.index[s] not in holdout
         }
-        fold_out = _estimate_outbound(train_pairs, cities)
+        fold_out = _estimate_outbound(train_pairs, cities, params)
         mat = _prior_flow_matrix(storage, cities, edges, params, fold_out, mix, r_scale, base_net)
         test_obs = {i: obs_by_origin[i] for i in holdout}
         fold_kl += _weighted_kl(mat, test_obs)
@@ -328,7 +332,7 @@ def calibrate_logistics(
             hyper[storage] = (params.flow_radiation_mix, 1.0, 500.0)
             continue
 
-        overrides = _estimate_outbound(obs_pairs, cities)
+        overrides = _estimate_outbound(obs_pairs, cities, params)
         if overrides:
             outbound_overrides[storage] = overrides
 
@@ -343,31 +347,24 @@ def calibrate_logistics(
         else:
             origin_folds = []
 
-        def score_candidate(mix: float, r_scale: float) -> float:
-            if not origin_folds:
-                mat = _prior_flow_matrix(
-                    storage, cities, edges, params, overrides, mix, r_scale, base_net
-                )
-                return _weighted_kl(mat, obs_by_origin)
-            fold_kl = 0.0
-            for holdout in origin_folds:
-                train_pairs = {
-                    (s, d): v for (s, d), v in obs_pairs.items() if base_net.index[s] not in holdout
-                }
-                fold_out = _estimate_outbound(train_pairs, cities)
-                mat = _prior_flow_matrix(
-                    storage, cities, edges, params, fold_out, mix, r_scale, base_net
-                )
-                test_obs = {i: obs_by_origin[i] for i in holdout}
-                fold_kl += _weighted_kl(mat, test_obs)
-            return fold_kl / len(origin_folds)
-
         best_score = math.inf
         best_mix = params.flow_radiation_mix
         best_radius = 1.0
         for mix in mix_grid:
             for r_scale in radius_grid:
-                score = score_candidate(mix, r_scale)
+                score = _score_flow_candidate(
+                    storage,
+                    cities,
+                    edges,
+                    params,
+                    base_net,
+                    obs_pairs,
+                    obs_by_origin,
+                    origin_folds,
+                    overrides,
+                    mix,
+                    r_scale,
+                )
                 if score < best_score - 1e-9:
                     best_score = score
                     best_mix = mix
@@ -383,7 +380,19 @@ def calibrate_logistics(
             for r_scale in fine_radii:
                 if mix == best_mix and r_scale == best_radius:
                     continue
-                score = score_candidate(mix, r_scale)
+                score = _score_flow_candidate(
+                    storage,
+                    cities,
+                    edges,
+                    params,
+                    base_net,
+                    obs_pairs,
+                    obs_by_origin,
+                    origin_folds,
+                    overrides,
+                    mix,
+                    r_scale,
+                )
                 if score < best_score - 1e-9:
                     best_score = score
                     best_mix = mix
@@ -662,40 +671,58 @@ def _prepare_terms(
     return terms_by_rec
 
 
-def _raw_hazards_for_records(
+type _PsiRec = list[tuple[float, float, float]]
+
+
+def _psi_for_records(
     terms_by_rec: list[list[_EventTerm]],
     shelf_scale: float,
     seizure_scale: float,
-    media_weight: float,
-) -> Vector:
-    out = np.zeros(len(terms_by_rec), dtype=np.float64)
-    for i, terms in enumerate(terms_by_rec):
-        if not terms:
-            continue
-        h_sum = 0.0
+) -> list[_PsiRec]:
+    result: list[_PsiRec] = []
+    for terms in terms_by_rec:
+        rec_psi: _PsiRec = []
         for t in terms:
-            mean = t.dt + t.dist_lag
-            hl = t.seizure_half_life * seizure_scale
             psi = renewal_psi_scalar(
                 age=t.age,
-                mean=mean,
+                mean=t.dt + t.dist_lag,
                 var_path=t.var_path,
                 hops=t.hops,
                 beta=t.beta,
                 lam=t.lam_base * shelf_scale,
                 seizure_elapsed=t.seizure_elapsed,
                 seizure_floor=t.seizure_floor,
-                seizure_half_life=hl,
+                seizure_half_life=t.seizure_half_life * seizure_scale,
             )
-            if psi <= 0.0:
-                continue
-            strength = soft_cap(
-                t.vol_base_strength * math.exp(media_weight * t.media_signal), ceiling=0.96
-            )
-            p_ev = min(0.96, max(0.0, strength * t.weight * psi))
+            if psi > 0.0:
+                rec_psi.append((t.vol_base_strength, t.media_signal, t.weight * psi))
+        result.append(rec_psi)
+    return result
+
+
+def _hazards_from_psi(psi_by_rec: list[_PsiRec], media_weight: float) -> Vector:
+    out = np.zeros(len(psi_by_rec), dtype=np.float64)
+    for i, items in enumerate(psi_by_rec):
+        if not items:
+            continue
+        h_sum = 0.0
+        for vol_base, media_sig, w_psi in items:
+            strength = soft_cap(vol_base * math.exp(media_weight * media_sig), ceiling=0.96)
+            p_ev = min(0.96, max(0.0, strength * w_psi))
             h_sum += -math.log1p(-p_ev)
         out[i] = h_sum
     return out
+
+
+def _raw_hazards_for_records(
+    terms_by_rec: list[list[_EventTerm]],
+    shelf_scale: float,
+    seizure_scale: float,
+    media_weight: float,
+) -> Vector:
+    return _hazards_from_psi(
+        _psi_for_records(terms_by_rec, shelf_scale, seizure_scale), media_weight
+    )
 
 
 def _storage_raw_probs(
@@ -765,19 +792,22 @@ def _optimize_event_params(
     fails: Vector,
     base_means: Vector,
     terms_by_rec: list[list[_EventTerm]],
+    psi_cache: dict[tuple[float, float], list[_PsiRec]],
     prior_media: float,
     init: tuple[float, float, float, float, float, float, float],
     fit_scales: bool,
 ) -> tuple[float, float, float, float, float, float, float, Vector]:
     total_n = float(samples.sum())
     h_scale, h_power, media_w, shelf_scale, seizure_scale, sin1, cos1 = init
-    hazard_cache: dict[tuple[float, float, float], Vector] = {}
+
+    def get_psi(sh: float, sz: float) -> list[_PsiRec]:
+        key = (sh, sz)
+        if key not in psi_cache:
+            psi_cache[key] = _psi_for_records(terms_by_rec, sh, sz)
+        return psi_cache[key]
 
     def get_h(sh: float, sz: float, mw: float) -> Vector:
-        key = (round(sh, 6), round(sz, 6), round(mw, 6))
-        if key not in hazard_cache:
-            hazard_cache[key] = _raw_hazards_for_records(terms_by_rec, sh, sz, mw)
-        return hazard_cache[key]
+        return _hazards_from_psi(get_psi(sh, sz), mw)
 
     def obj(
         sh: float,
@@ -879,12 +909,16 @@ def _em_fit_storage(
     fails: Vector,
     base_fit: StorageCalibration,
     terms_by_rec: list[list[_EventTerm]],
+    psi_cache: dict[tuple[float, float], list[_PsiRec]],
     prior_media: float,
     iterations: int = 3,
     fixed_scales: tuple[float, float] | None = None,
 ) -> tuple[StorageCalibration, float, float, float, float, float, float, float, Vector]:
     total_n = float(samples.sum())
-    h_init = _raw_hazards_for_records(terms_by_rec, 1.0, 1.0, prior_media)
+    init_sh, init_sz = fixed_scales if fixed_scales is not None else (1.0, 1.0)
+    if (init_sh, init_sz) not in psi_cache:
+        psi_cache[init_sh, init_sz] = _psi_for_records(terms_by_rec, init_sh, init_sz)
+    h_init = _hazards_from_psi(psi_cache[init_sh, init_sz], prior_media)
     quiet_mask = h_init < 1e-4
     quiet_n = float(samples[quiet_mask].sum())
     if quiet_n >= max(200.0, 0.20 * total_n):
@@ -895,7 +929,7 @@ def _em_fit_storage(
     else:
         cur_eb = base_fit
 
-    shelf_scale, seizure_scale = fixed_scales if fixed_scales is not None else (1.0, 1.0)
+    shelf_scale, seizure_scale = init_sh, init_sz
     h_scale, h_power, media_w, sin1, cos1 = 1.0, 1.0, prior_media, 0.0, 0.0
     h_cur = h_init
     for _ in range(iterations):
@@ -909,6 +943,7 @@ def _em_fit_storage(
                 fails,
                 base_means,
                 terms_by_rec,
+                psi_cache,
                 prior_media,
                 (h_scale, h_power, media_w, shelf_scale, seizure_scale, sin1, cos1),
                 fit_scales=fixed_scales is None,
@@ -938,7 +973,10 @@ def _fit_single_storage(
     total_n = float(samples.sum())
     prior_media = params.media_coverage.prior_elasticity
     terms_by_rec = _prepare_terms(recs, storage, events, network, params)
-    h_default = _raw_hazards_for_records(terms_by_rec, 1.0, 1.0, prior_media)
+    psi_cache: dict[tuple[float, float], list[_PsiRec]] = {
+        (1.0, 1.0): _psi_for_records(terms_by_rec, 1.0, 1.0)
+    }
+    h_default = _hazards_from_psi(psi_cache[1.0, 1.0], prior_media)
 
     if float(h_default.max()) > 0.0:
         cur_eb, h_scale, h_power, media_w, shelf_scale, seizure_scale, sin1, cos1, h_final = (
@@ -948,6 +986,7 @@ def _fit_single_storage(
                 fails,
                 base_fit,
                 terms_by_rec,
+                psi_cache,
                 prior_media,
                 iterations=3,
                 fixed_scales=None,
@@ -959,6 +998,7 @@ def _fit_single_storage(
         unique_dates = sorted({r.inspection_date for r in recs})
         if len(unique_dates) >= 6 and total_n >= 200.0:
             oof_raw_probs = np.zeros(len(recs), dtype=np.float64)
+            full_psi = psi_cache[shelf_scale, seizure_scale]
             date_blocks = [set(arr) for arr in np.array_split(np.array(unique_dates), 3)]
             for holdout_dates in date_blocks:
                 val_idx = [i for i, r in enumerate(recs) if r.inspection_date in holdout_dates]
@@ -967,14 +1007,18 @@ def _fit_single_storage(
                     continue
                 tr_recs = [recs[i] for i in tr_idx]
                 tr_terms = [terms_by_rec[i] for i in tr_idx]
+                tr_psi_cache: dict[tuple[float, float], list[_PsiRec]] = {
+                    (shelf_scale, seizure_scale): [full_psi[i] for i in tr_idx]
+                }
                 val_recs = [recs[i] for i in val_idx]
-                val_terms = [terms_by_rec[i] for i in val_idx]
+                val_psi = [full_psi[i] for i in val_idx]
                 tr_eb, tr_hs, tr_hp, tr_mw, _, _, tr_s1, tr_c1, _ = _em_fit_storage(
                     tr_recs,
                     samples[tr_idx],
                     fails[tr_idx],
                     base_fit,
                     tr_terms,
+                    tr_psi_cache,
                     prior_media,
                     iterations=2,
                     fixed_scales=(shelf_scale, seizure_scale),
@@ -982,7 +1026,7 @@ def _fit_single_storage(
                 val_base = np.array(
                     [lookup_baseline(r.adcode, tr_eb).mean for r in val_recs], dtype=np.float64
                 )
-                val_h = _raw_hazards_for_records(val_terms, shelf_scale, seizure_scale, tr_mw)
+                val_h = _hazards_from_psi(val_psi, tr_mw)
                 oof_raw_probs[val_idx] = _storage_raw_probs(
                     val_recs, val_base, val_h, tr_hs, tr_hp, tr_s1, tr_c1
                 )
@@ -1230,7 +1274,26 @@ def rolling_origin_evaluate(
             fitted_at=cutoff,
             data_source_note="rolling_origin_fold",
         )
-        p_eb = _predict_inspections(test_insp, events, cities, edges, params, cal, use_events=False)
+        raw_eb = fit_empirical_bayes(train_insp, cities)
+        raw_eb_cal = cal.model_copy(
+            update={
+                "storages": {
+                    s: cal.storages[s].model_copy(
+                        update={
+                            "national_rate": raw_eb[s][0],
+                            "province_strength": raw_eb[s][1],
+                            "city_strength": raw_eb[s][2],
+                            "province_baselines": raw_eb[s][3],
+                            "city_baselines": raw_eb[s][4],
+                        }
+                    )
+                    for s in STORAGES
+                }
+            }
+        )
+        p_eb = _predict_inspections(
+            test_insp, events, cities, edges, params, raw_eb_cal, use_events=False
+        )
         p_phys = _predict_uncalibrated_physics(test_insp, train_insp, events, cities, edges, params)
         p_cal = _predict_inspections(test_insp, events, cities, edges, params, cal, use_events=True)
         for r, pe, pp, pc in zip(test_insp, p_eb, p_phys, p_cal, strict=True):
