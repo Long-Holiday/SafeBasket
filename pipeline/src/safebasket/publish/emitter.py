@@ -47,8 +47,8 @@ def describe(
         level: [food for food, curve in series.items() if band(curve.today_score) == level]
         for level in ("high", "medium", "low")
     }
-    if meta.pipeline_status != "healthy":
-        headline = meta.degraded_notice or "数据不完整，请查看当地监管通报。"
+    if meta.degraded_notice:
+        headline = meta.degraded_notice
     elif score >= 30:
         headline = f"{city.short}今日{top}模型指数{score}，请核对监管通报，避开涉事批次。"
     else:

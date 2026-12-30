@@ -18,7 +18,9 @@ it("按北京时间判断数据是否过期", () => {
   expect(notices(meta, new Date("2026-12-29T16:01:00Z"), false)[0]).toContain("1 天没更新");
 });
 
-it("后端降级但没给文案时仍有提示", () => {
+it("是否提示降级只由后端文案决定", () => {
+  const now = new Date("2026-12-29T06:00:00Z");
   const degraded = { ...meta, pipeline_status: "degraded_ingest" as const };
-  expect(notices(degraded, new Date("2026-12-29T06:00:00Z"), true)).toHaveLength(2);
+  expect(notices(degraded, now, false)).toEqual([]);
+  expect(notices({ ...degraded, degraded_notice: "提示" }, now, false)).toEqual(["提示"]);
 });

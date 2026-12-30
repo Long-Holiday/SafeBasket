@@ -82,6 +82,11 @@ def test_complete_outage_keeps_last_success_and_catches_up(tmp_path, now, report
     meta = run(args, now)
     result = FileStore(state).load()
     assert meta.pipeline_status == "degraded_ingest" and meta.active_event_count == 1
+    assert meta.degraded_notice is None
+    city = CityRiskPayload.model_validate_json(
+        next((tmp_path / "data/cities").iterdir()).read_bytes()
+    )
+    assert "模型" in city.daily_advice.headline or "已收录报道" in city.daily_advice.headline
     assert result.meta.last_success == data.meta.last_success and result.meta.failures == 1
     (archive,) = (tmp_path / ".recordings/runs").iterdir()
     replayed = parser().parse_args(
@@ -113,7 +118,7 @@ def test_offline_recompute_carries_status_until_news_is_stale(
     )
     meta = run(args, now)
     assert meta.pipeline_status == expected
-    assert (meta.degraded_notice is None) == (expected == "healthy")
+    assert (meta.degraded_notice is None) == (expected != "degraded_llm")
     saved = FileStore(state).load().meta
     assert (saved.status, saved.last_success, saved.failures) == (
         status,

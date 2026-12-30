@@ -45,7 +45,7 @@ MAX_READS_PER_GROUP = 3
 MAX_PENDING = 600
 NOTICES: dict[Status, str | None] = {
     "healthy": None,
-    "degraded_ingest": "部分新闻源不可用，曲线仅反映已收录事件，请以监管通报为准。",
+    "degraded_ingest": None,
     "degraded_llm": "暂停或未完成新报道分析，曲线仅反映已收录事件，请以监管通报为准。",
     "simulation": "模拟演示数据，不是真实预警。",
 }
