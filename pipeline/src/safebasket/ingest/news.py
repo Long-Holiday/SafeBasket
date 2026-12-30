@@ -3,6 +3,8 @@ import logging
 import re
 import socket
 from collections.abc import Mapping
+from functools import partial
+from itertools import product
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
@@ -23,19 +25,20 @@ def collect(
     bing: Bing,
     queries: Mapping[str, str],
     backup: Mapping[str, str],
+    spans: list[str],
     hours: int,
     *,
     raw_dir: Path | None = None,
 ) -> tuple[list[Article], int]:
     articles = []
     failures = 0
-    for index, (name, query) in enumerate(queries.items()):
-        for search, text, suffix in (
-            (google.search, query, "xml"),
-            (bing.search, backup[name], "bing.xml"),
+    for index, (name, span) in enumerate(product(queries, spans)):
+        for search, suffix in (
+            (partial(google.search, queries[name], span), "xml"),
+            (partial(bing.search, backup[name], hours), "bing.xml"),
         ):
             try:
-                content = search(text, hours)
+                content = search()
                 articles.extend(parse_rss(content))
             except (ValueError, httpx.HTTPError) as exc:
                 logger.warning("RSS %s (%s) failed: %s", name, suffix, type(exc).__name__)

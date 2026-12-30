@@ -41,6 +41,7 @@ def test_url_title_dedup(now):
         [another_city],
     ]
     assert not cluster([stale, b], {b.source.key}, rules, now)
+    assert cluster([stale], set(), rules, now, hours=360) == [[stale]]
     assert not cluster([a.model_copy(update={"title": "猪肉股价涨停"})], set(), rules, now)
 
 

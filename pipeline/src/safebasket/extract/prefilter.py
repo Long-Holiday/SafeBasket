@@ -11,6 +11,8 @@ from safebasket.contracts.reference import Contract
 
 from .evidence import timeline
 
+MIN_AGE_HOURS = 72
+
 
 class Rules(Contract):
     queries: dict[str, str] = Field(min_length=1)
@@ -46,6 +48,7 @@ def cluster(
     rules: Rules,
     now: datetime,
     city_names: tuple[str, ...] = (),
+    hours: int = MIN_AGE_HOURS,
 ) -> list[list[Article]]:
     groups: dict[tuple[str, str | None], list[Article]] = {}
     locations: dict[tuple[str, str | None], set[str]] = {}
@@ -56,7 +59,7 @@ def cluster(
         reverse=True,
     ):
         if article.source.key in unique or not timedelta() <= now - article.timestamp <= timedelta(
-            hours=72
+            hours=max(hours, MIN_AGE_HOURS)
         ):
             continue
         unique.add(article.source.key)

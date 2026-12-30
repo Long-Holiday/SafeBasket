@@ -10,6 +10,8 @@ from safebasket.contracts.event import Article
 from .feed import parse_rss
 from .throttle import Throttle
 
+INTERVALS = ((24, 7), (168, 8))
+
 
 def headline(title: str) -> str:
     return re.sub(r"[\W_]", "", unicodedata.normalize("NFKC", title)).lower()
@@ -33,7 +35,10 @@ class Bing:
     def search(self, query: str, hours: int | None = None) -> bytes:
         if self.failures >= 3:
             raise ValueError("Bing circuit open")
-        window = {"qft": f'interval="{7 if hours <= 24 else 8}"'} if hours else {}
+        window = {}
+        if hours:
+            interval = next((code for limit, code in INTERVALS if hours <= limit), 9)
+            window = {"qft": f'interval="{interval}"'}
         self.failures += 1
         content = self.throttle.run(partial(self.fetch, query, window))
         self.failures = 0

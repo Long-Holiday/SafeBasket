@@ -1,4 +1,5 @@
 import json
+import re
 from types import SimpleNamespace
 
 import httpx
@@ -10,7 +11,7 @@ from safebasket.cli import ROOT
 from safebasket.contracts.event import Source
 from safebasket.ingest import throttle as module
 from safebasket.ingest.bing import Bing
-from safebasket.ingest.google import Google
+from safebasket.ingest.google import Google, spans
 from safebasket.ingest.news import Reader, collect
 
 ARTICLE = "https://news.google.com/rss/articles/opaque"
@@ -85,7 +86,7 @@ def test_persistent_limits_stop_both_engines_but_not_publishers(clock, connect):
 
     client, google, bing = connect(handler)
     queries = {str(i): "food" for i in range(50)}
-    assert collect(google, bing, queries, queries, 24) == ([], 50)
+    assert collect(google, bing, queries, queries, ["when:1d"], 24) == ([], 50)
     assert clock.now <= module.BUDGET_SECONDS
     assert hosts.count("news.google.com") < 10 and hosts.count("www.bing.com") == 3
     stopped = clock.now
@@ -106,7 +107,7 @@ def test_bing_covers_only_failed_feeds_which_stay_counted(connect, tmp_path):
 
     _, google, bing = connect(handler)
     queries, backup = {"a": "bad", "b": "good"}, {"a": "spare", "b": "unused"}
-    articles, failures = collect(google, bing, queries, backup, 48, raw_dir=tmp_path)
+    articles, failures = collect(google, bing, queries, backup, ["when:2d"], 48, raw_dir=tmp_path)
     assert asked == ["bad when:2d", "spare", "good when:2d"] and failures == 1
     assert [a.source.url[-4:] for a in articles] == ["spar", "good"]
     assert articles[0].source.media == "人民网"
@@ -141,6 +142,13 @@ def test_reprint_replaces_decoding_only_for_same_recent_equally_trusted_story(
     article.source.media = "新华社"
     decoded = reader.enrich(article)
     assert decoded.source.url == "https://example.org/decoded" and visited[2:] == ["decoded"]
+
+
+def test_long_lookback_is_sliced_without_gaps(now):
+    assert spans(now, 48) == ["when:2d"]
+    slices = [re.findall(r"\d{4}-\d\d-\d\d", span) for span in spans(now, 360)]
+    assert slices[0][0] == "2026-12-14" and slices[-1][1] == "2026-12-30"
+    assert all(a[1] == b[0] for a, b in zip(slices, slices[1:], strict=False))
 
 
 def test_workflow_fits_request_budget_inside_update_period():

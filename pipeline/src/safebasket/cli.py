@@ -31,7 +31,7 @@ from .extract.deepseek_client import DeepSeek, InvalidExtraction, Unavailable
 from .extract.evidence import confirmed_no_distribution
 from .extract.prefilter import Rules, cluster, reviewable, usable
 from .ingest.bing import Bing
-from .ingest.google import Google
+from .ingest.google import Google, spans
 from .ingest.news import Reader, collect
 from .model.risk_fusion import Forecast
 from .publish.emitter import emit
@@ -109,6 +109,7 @@ def gather(
     with ExitStack() as stack:
         if replay:
             articles, failures = replay.articles, replay.inputs.failed_feeds
+            hours = replay.inputs.hours
             reader: Reader | Replay = replay
             extractor: DeepSeek | Replay = replay
         else:
@@ -129,11 +130,12 @@ def gather(
             )
             google = Google(client, stack.enter_context(GoogleDecoder(timeout=8)))
             bing = Bing(client)
-            feeds = (google, bing, rules.queries, rules.backup, hours)
+            windows = spans(now, hours)
+            feeds = (google, bing, rules.queries, rules.backup, windows, hours)
             if record_dir:
                 recorder = Recorder(record_dir)
                 articles, failures = collect(*feeds, raw_dir=recorder.rss)
-                recorder.start(now, state, len(rules.queries), failures)
+                recorder.start(now, state, len(rules.queries) * len(windows), failures, hours)
             else:
                 articles, failures = collect(*feeds)
             reader = Reader(client, google, bing)
@@ -165,6 +167,7 @@ def gather(
             rules,
             now,
             city_names,
+            hours,
         )
         logger.info(
             "RSS: %s articles, %s clusters, %s failed groups", len(articles), len(groups), failures
@@ -377,7 +380,7 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument("--state-dir", type=Path)
     command.add_argument("--out-dir", type=Path)
     command.add_argument("--calibration", type=Path, help="Optional calibrated artifact JSON")
-    command.add_argument("--lookback-hours", type=int, choices=(24, 48))
+    command.add_argument("--lookback-hours", type=int, choices=range(24, 505, 24), metavar="HOURS")
     command.add_argument("--dry-run", action="store_true", help="Offline validation without writes")
     mode = command.add_mutually_exclusive_group()
     mode.add_argument(

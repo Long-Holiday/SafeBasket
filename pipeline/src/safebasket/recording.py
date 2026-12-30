@@ -19,6 +19,7 @@ class Inputs(Contract):
     state: Snapshot
     feed_count: int
     failed_feeds: int
+    hours: int = 24
 
 
 class Enrichment(Contract):
@@ -36,8 +37,12 @@ class Recorder:
         (path / "enriched.jsonl").touch()
         (path / "llm.jsonl").touch()
 
-    def start(self, now: datetime, state: Snapshot, feed_count: int, failures: int) -> None:
-        inputs = Inputs(now=now, state=state, feed_count=feed_count, failed_feeds=failures)
+    def start(
+        self, now: datetime, state: Snapshot, feed_count: int, failures: int, hours: int
+    ) -> None:
+        inputs = Inputs(
+            now=now, state=state, feed_count=feed_count, failed_feeds=failures, hours=hours
+        )
         (self.path / "inputs.json").write_text(inputs.model_dump_json(), encoding="utf-8")
 
     def article(self, original: Article, article: Article, failures: int) -> None:

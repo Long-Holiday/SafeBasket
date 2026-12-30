@@ -1,16 +1,30 @@
 import base64
 import re
+from datetime import datetime, timedelta
 from functools import partial
 from urllib.parse import urlsplit
 
 import httpx
 from googlenewsdecoder import GoogleDecoder
 
-from safebasket.contracts.event import clean_url
+from safebasket.contracts.event import CST, clean_url
 
 from .throttle import Throttle
 
 HOST = "news.google.com"
+SLICE_DAYS = 5
+
+
+def spans(now: datetime, hours: int) -> list[str]:
+    days = hours // 24
+    if days <= SLICE_DAYS:
+        return [f"when:{days}d"]
+    today = now.astimezone(CST).date()
+    bounds = [*range(days, 0, -SLICE_DAYS), -1]
+    return [
+        f"after:{today - timedelta(days=start)} before:{today - timedelta(days=end)}"
+        for start, end in zip(bounds, bounds[1:], strict=False)
+    ]
 
 
 def legacy(url: str) -> str | None:
@@ -33,11 +47,11 @@ class Google:
         self.throttle.attach(decoder.client)
         self.failures = 0
 
-    def fetch(self, query: str, hours: int) -> bytes:
+    def fetch(self, query: str, span: str) -> bytes:
         response = self.client.get(
             f"https://{HOST}/rss/search",
             params={
-                "q": f"{query} when:{hours // 24}d",
+                "q": f"{query} {span}",
                 "hl": "zh-CN",
                 "gl": "CN",
                 "ceid": "CN:zh-Hans",
@@ -52,8 +66,8 @@ class Google:
             raise ValueError(result.get("message"))
         return clean_url(result["decoded_url"])
 
-    def search(self, query: str, hours: int) -> bytes:
-        return self.throttle.run(partial(self.fetch, query, hours))
+    def search(self, query: str, span: str) -> bytes:
+        return self.throttle.run(partial(self.fetch, query, span))
 
     def decode(self, url: str) -> str:
         if self.failures >= 5:

@@ -10,7 +10,7 @@ on:
         description: Recompute from snapshot only
       lookback_hours:
         type: choice
-        options: ['auto', '24', '48']
+        options: ['auto', '24', '48', '360']
         default: auto
         description: RSS lookback hours
 concurrency:
@@ -55,7 +55,7 @@ jobs:
         run: |
           args=()
           if [ "$SKIP" = true ]; then args+=(--skip-llm); fi
-          if [[ "$HOURS" =~ ^(24|48)$ ]]; then args+=(--lookback-hours "$HOURS"); fi
+          if [[ "$HOURS" =~ ^(24|48|360)$ ]]; then args+=(--lookback-hours "$HOURS"); fi
           pipeline/.venv/bin/safebasket run --out-dir dist/data "${args[@]}"
       - name: Write parentless snapshot with compare-and-swap
         shell: bash
