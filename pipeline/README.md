@@ -15,7 +15,7 @@ uv run --env-file .env safebasket run
 - `--simulation` 固定在北京时间 2026-12-29 14:00，仅加载 `src/safebasket/harbin.json` 中的虚构案例，默认写到 `../dist/demo/`，不读取或写入正式状态。不要把演示产物当作真实事件发布。
 - `--dry-run` 不联网、不更新目标目录，在临时目录执行计算和全量输出校验。`--skip-llm` 不采集，但应用人工纠偏、按北京时间重算并保存状态。未配置密钥也走离线降级。
 - 默认 `--ref-dir ../data_ref --state-dir ../.state --out-dir ../web/public/data`。在线运行可用 `--lookback-hours` 指定 24 至 504 之间 24 的倍数，超过 5 天按 5 天分段检索，自动模式距上次完整成功超过 12 小时补采 48 小时。单机请串行运行，同一目录只允许一个写入者。
-- `DEEPSEEK_MODEL` 默认 `deepseek-flash`，结构化抽取关闭思考模式，避免推理占用 1500 token 输出预算。每次 HTTP 尝试都消耗 `MAX_LLM_CALLS_PER_RUN`（默认不限），相邻请求至少间隔 4.01 秒。`MAX_DAILY_COST_CNY` 默认不限，用量按北京时间归零。按每百万输入/输出 token 2/8 元估算，先按字节预留，返回用量后结算。重试失败仍扣预留额。**这是应用估算，不是服务商账单硬上限**；更换模型、调整价格、进程崩溃或丢失状态会影响估算。
+- `DEEPSEEK_MODEL` 默认 `deepseek-flash`，结构化抽取关闭思考模式，避免推理占用 4000 token 输出预算。每次 HTTP 尝试都消耗 `MAX_LLM_CALLS_PER_RUN`（默认不限），相邻请求至少间隔 4.01 秒。`MAX_DAILY_COST_CNY` 默认不限，用量按北京时间归零。按每百万输入/输出 token 2/8 元估算，先按字节预留，返回用量后结算。重试失败仍扣预留额。**这是应用估算，不是服务商账单硬上限**；更换模型、调整价格、进程崩溃或丢失状态会影响估算。
 
 ## 真实样本录制与离线评估
 
@@ -37,7 +37,7 @@ uv run python scripts/evaluate_recordings.py ../.recordings/new-batch
 
 评估按新闻逐篇比较收录精确率、召回率和错误来源。`exact_fields` 要求事件城市、日期、主食材和明确流向全部一致。食安事件是否收录与市场流通风险分开判断，原文明确整批受控且未流入市场时保留事件，跳过市场风险传播。
 
-日期归一化参考 Chang 与 Manning 的 SUTime（LREC 2012，ACL Anthology L12-1122），事件字段的原文核验参考 Li 等的文档级论元抽取研究（NAACL 2021，DOI 10.18653/v1/2021.naacl-main.69）。跨稿归并结合时间、地点和参与实体，参考 Bugert 等的跨语料事件共指研究（Computational Linguistics 2021，DOI 10.1162/coli_a_00407）。同城、同类危害、食材重叠且相隔不超过 7 天的报道，若来源相同、涉案量相同或按词语稀有度加权的文字相似，则连成一组合并为一个事件；整组时间跨度不超过 7 天，批号冲突时不合并。本项目用本地规则核验中文报道，按独立新闻窗口检查误报和漏报。
+日期归一化参考 Chang 与 Manning 的 SUTime（LREC 2012，ACL Anthology L12-1122），事件字段的原文核验参考 Li 等的文档级论元抽取研究（NAACL 2021，DOI 10.18653/v1/2021.naacl-main.69）。跨稿归并结合时间、地点和参与实体，参考 Bugert 等的跨语料事件共指研究（Computational Linguistics 2021，DOI 10.1162/coli_a_00407）。同城、同类危害、食材重叠且相隔不超过 7 天的报道，若来源相同、涉案量相同或按词语稀有度加权的文字相似，则连成一组合并为一个事件；整组时间跨度不超过 7 天，批号冲突时不合并。流向城市由模型提名并经原文核验，再由规则扫描全文补充收货、采购及外地封存的城市；可能流向、常年销路、引用的旧案和只写到省份的不计入。同组报道首篇不成立时最多续读三篇。本项目用本地规则核验中文报道，按独立新闻窗口检查误报和漏报。
 
 ## 食材识别与归并
 
@@ -53,7 +53,7 @@ uv run python scripts/evaluate_recordings.py ../.recordings/new-batch
 
 `pipeline_status` 为 `healthy`、`degraded_ingest`、`degraded_llm` 或 `simulation`。调用方必须展示非健康提示。低分或零分仅表示已收录事件的模型信号弱，**不代表检测合格或购买安全**。`peak_7d_score` 包含今天至 D+7；`trend_7d` 对比 D+7 与今天，相差至少 5 分才标记升降。分值达到 10 的当日、未来和部分历史拐点带归因；`propagation_by_food` 区分同一事件在不同食材上的路径。只把 `explicit_destination` 解读为报道提及目的地，中转节点和时间始终是估算。展示新闻标题、摘要时使用纯文本，不渲染为 HTML。
 
-`.state/` 下 `events_active.json` 保存聚合事件，`url_seen.json` 保存规范化链接摘要及到期日，`run_meta.json` 保存成功时间、失败数及预算，`pending.json` 保存中断的候选新闻（最多 600 条，下一轮重新预筛，超过 72 小时且超出本轮回看窗口的不再送审）。仅空目录视为冷启动，损坏的状态会阻止覆盖发布。事件满 60 天后，仅在当前所有城市所有食材的单事件贡献都低于 1 分时移除。
+`.state/` 下 `events_active.json` 保存聚合事件，`url_seen.json` 保存规范化链接摘要及到期日，`run_meta.json` 保存成功时间、失败数及预算，`pending.json` 保存中断或抽取失败的候选新闻（最多 600 条，下一轮重新预筛，超过 72 小时且超出本轮回看窗口的不再送审）。仅空目录视为冷启动，损坏的状态会阻止覆盖发布。事件满 60 天后，仅在当前所有城市所有食材的单事件贡献都低于 1 分时移除。
 
 `data_ref/manual_overrides.yaml` 支持 `suppress_event_ids` 和 `add_events`。后者每项采用 `contracts/event.py` 的 `Report`：按 `harbin.json` 的事件字段去掉 `is_valid_food_safety_alert`、`event_type`、`reject_reason`，补上 `media_sources: [{media: 媒体名, published_at: 'YYYY-MM-DD', url: https://...}]`。人工数据需填写正确的省、市、区划码；线上抽取会按省市名纠正代码。补录后会进快照，撤下请使用事件 ID 屏蔽。被屏蔽的 ID 不等于永久屏蔽所有后续不同标题的报道。
 

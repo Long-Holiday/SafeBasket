@@ -8,8 +8,13 @@ from openai import OpenAI
 from pydantic import ValidationError
 
 from safebasket.cli import ROOT, allowance, process
-from safebasket.contracts.event import Food, Source
-from safebasket.extract.deepseek_client import DeepSeek, Unavailable, parse_result
+from safebasket.contracts.event import Food, Incident, Source
+from safebasket.extract.deepseek_client import (
+    DeepSeek,
+    InvalidExtraction,
+    Unavailable,
+    parse_result,
+)
 from safebasket.extract.evidence import timeline
 from safebasket.extract.prefilter import Rules, cluster
 from safebasket.ingest.feed import parse_rss
@@ -269,6 +274,36 @@ def test_retry_budget_and_queue(monkeypatch, refs, now, alert, article):
         with pytest.raises(Unavailable):
             DeepSeek(api, refs[0], "test", 40, 0.001, 0, 0).extract(other, now.date(), {})
         assert len(calls) == 2
+
+
+def test_failed_or_rejected_articles_do_not_lose_the_story(article, report, now):
+    first, second = (
+        article.model_copy(
+            update={"source": article.source.model_copy(update={"url": f"https://example.org/{n}"})}
+        )
+        for n in "ab"
+    )
+
+    class Extractor:
+        def __init__(self, *answers):
+            self.answers = list(answers)
+
+        def extract(self, *_):
+            answer = self.answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    incident = Incident(**report.model_dump(include=set(Incident.model_fields)))
+    group = [[first, second]]
+    state = Snapshot()
+    reports, status = process(group, state, Extractor(None, incident), lambda a: a, now)
+    assert len(reports) == 1 and status == "healthy" and len(state.seen) == 2
+    state = Snapshot()
+    broken = Extractor(InvalidExtraction(), InvalidExtraction())
+    reports, status = process(group, state, broken, lambda a: a, now)
+    assert not reports and status == "degraded_llm"
+    assert state.pending == [first, second] and not state.seen
 
 
 def test_known_foods_are_offered_to_the_llm_and_reused(monkeypatch, refs, alert, article, now):

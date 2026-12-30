@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import feedparser
 
-from safebasket.contracts.event import CST, Article, Source
+from safebasket.contracts.event import CST, MAX_TEXT_CHARS, Article, Source
 
 
 def publisher_url(link: str) -> str:
@@ -37,7 +37,7 @@ def parse_rss(xml: bytes) -> list[Article]:
                     title=title,
                     source=source,
                     timestamp=published,
-                    snippet=" ".join(snippet.split())[:1800],
+                    snippet=" ".join(snippet.split())[:MAX_TEXT_CHARS],
                 )
             )
         except (KeyError, TypeError, ValueError):

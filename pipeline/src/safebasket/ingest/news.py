@@ -10,7 +10,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from safebasket.contracts.event import Article, Source, clean_url
+from safebasket.contracts.event import MAX_TEXT_CHARS, Article, Source, clean_url
 
 from .bing import Bing
 from .feed import parse_rss
@@ -82,7 +82,7 @@ def download(client: httpx.Client, url: str) -> tuple[str, str]:
             from trafilatura import extract
 
             text = extract(bytes(payload), include_comments=False, favor_precision=True) or ""
-            return url, text[:1800]
+            return url, text[:MAX_TEXT_CHARS]
     return url, ""
 
 

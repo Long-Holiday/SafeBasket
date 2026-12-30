@@ -56,12 +56,12 @@ def similarity(a: Report, b: Report) -> float:
         return 2
     if a.involved_volume_kg and a.involved_volume_kg == b.involved_volume_kg:
         return 1
-    x, y = tokens(a.title_concise), tokens(b.title_concise)
+    place = a.origin_location.province + a.origin_location.city
+    x, y = (frozenset(w for w in tokens(r.title_concise) if w not in place) for r in (a, b))
     ratio = token_set_ratio(" ".join(sorted(x)), " ".join(sorted(y))) / 100
     x = x | tokens(a.plain_summary_for_elderly)
     y = y | tokens(b.plain_summary_for_elderly)
     jaccard = len(x & y) / max(1, len(x | y))
-    place = a.origin_location.province + a.origin_location.city
     title = shared_rarity(a.title_concise, b.title_concise, place)
     text = shared_rarity(
         a.title_concise + "\n" + a.plain_summary_for_elderly,

@@ -19,6 +19,7 @@ from pydantic import (
 from .reference import Contract, Level, Location, Storage, Text, Unit
 
 CST = timezone(timedelta(hours=8))
+MAX_TEXT_CHARS = 8000
 BROAD_FOODS = frozenset(
     "食品 食材 食物 农产品 蔬菜 叶菜 果蔬 水果 肉 肉类 肉制品 水产 水产品 海鲜 冻品 生鲜 熟食 粮油".split()
 )
@@ -78,8 +79,8 @@ class Article(Contract):
     title: Text
     source: Source
     timestamp: AwareDatetime
-    snippet: str = Field(max_length=1800)
-    body: str = Field(default="", max_length=1800)
+    snippet: str = Field(max_length=MAX_TEXT_CHARS)
+    body: str = Field(default="", max_length=MAX_TEXT_CHARS)
 
     @property
     def evidence(self) -> str:

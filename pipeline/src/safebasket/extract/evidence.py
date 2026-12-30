@@ -1,11 +1,12 @@
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from functools import lru_cache
 from math import isclose
 
 from safebasket.contracts.event import Article, Food, Incident
-from safebasket.contracts.reference import Storage
+from safebasket.contracts.reference import City, Storage
 
 _NUMBER = r"(?:\d{1,2}|[一二三]?十[一二三四五六七八九]?|[一二三四五六七八九])"
 _YEAR_DIGITS = str.maketrans("〇零一二三四五六七八九", "00123456789")
@@ -24,7 +25,19 @@ _PUBLICATION = re.compile(
 _FOLLOWUP = re.compile(r"约谈|挂牌督办|新闻发布会|审查起诉|开庭|判决|宣判|召开.{0,10}会议")
 _CONTROL = re.compile(r"查封|查扣|查获|封存|扣押|没收|召回|下架|销毁|收缴|扣留")
 _SHIPMENT = re.compile(
-    r"发往|运往|运至|销往|销至|销售到|流向|流入|配送至|售往|发至|运抵|发货至|送往"
+    r"(?:发|运|销|售|供|送|调|输|流|卖|配送|销售|出售|供应|批发|运送|输送|发货)(?:往|至|到|向|给|入)|运抵"
+)
+_SUPPLY = re.compile(
+    r"(?:向|给|为)(?P<to>.+?)(?:发货|发出|供货|供应|出售|销售|配送|批发|运送|输送|提供)"
+)
+_RECIPIENTS = re.compile(r"[\d一二两三四五六七八九十多几]+(?:余|多)?家")
+_LISTING = re.compile(r"\s*(?:其中|分别|包括|即|依次)")
+_PURCHASE = re.compile(
+    r"(?:采购|购进|购入|购买|进货|收购)(?:过|了)|(?:从|自).+?(?:采购|购进|购入|进货)"
+)
+_SELLER = re.compile(r"(?:从|自|向)[^，,]*$")
+_RECEIVED = re.compile(
+    r"(?:封存|下架|召回|停用|停售|查封|追回).{0,12}(?:库存|涉事|涉案|问题|该批|同批|相关)"
 )
 _UNCERTAIN = re.compile(
     r"未(?!经)|没有|并无|不曾|否认|辟谣|不实|防止|严防|拟|计划|可能|疑似|尚无|不明|待核|被指|网传|是否|或将"
@@ -136,14 +149,68 @@ def city_mentioned(name: str, text: str) -> bool:
     return bool(name and re.search(re.escape(name) + r"(?!省|自治区)", text))
 
 
-def confirmed_destination(name: str, text: str) -> bool:
-    for clause in re.split(r"[。！？；，,\n]", text):
-        if _UNCERTAIN.search(clause) or (_ROUTINE.search(clause) and not _BATCH.search(clause)):
+@lru_cache(maxsize=1024)
+def place_pattern(city: str, province: str, counties: tuple[str, ...]) -> re.Pattern[str]:
+    short = city.removesuffix("市")
+    name = city if province == f"{short}省" else short
+    return re.compile("|".join([re.escape(name) + "(?!省|自治区)", *map(re.escape, counties)]))
+
+
+def confirmed_destination(place: re.Pattern[str], text: str) -> bool:
+    listing = False
+    for sentence in re.split(r"[。！？；\n]", text):
+        if not sentence.strip():
             continue
-        for verb in _SHIPMENT.finditer(clause):
-            if city_mentioned(name, clause[verb.end() :]):
+        listed, listing = listing, False
+        for clause in re.split(r"[，,]", sentence):
+            if _UNCERTAIN.search(clause) or (_ROUTINE.search(clause) and not _BATCH.search(clause)):
+                continue
+            found = place.search(clause)
+            shipments = list(_SHIPMENT.finditer(clause))
+            supplies = list(_SUPPLY.finditer(clause))
+            if found and (
+                any(place.search(clause, verb.end()) for verb in shipments)
+                or any(place.search(verb["to"]) for verb in supplies)
+                or _RECEIVED.search(clause, found.end())
+                or ((listed or listing) and _LISTING.match(clause))
+            ):
                 return True
+            listing |= bool((shipments or supplies) and _RECIPIENTS.search(clause))
+        buyer = place.search(sentence)
+        if (
+            buyer
+            and _PURCHASE.search(sentence, buyer.end())
+            and not _SELLER.search(sentence[: buyer.start()])
+            and not _UNCERTAIN.search(sentence)
+        ):
+            return True
     return False
+
+
+def reported_destinations(origin: City, cities: Iterable[City], text: str) -> list[City]:
+    others = [city for city in cities if city.adcode != origin.adcode]
+    patterns = {
+        city.adcode: place_pattern(
+            city.city, city.province, tuple(n for n in city.counties if len(n) > 2)
+        )
+        for city in others
+    }
+    present = [city for city in others if patterns[city.adcode].search(text)]
+    provinces = {city.province[:2] for city in others} - {origin.province[:2]}
+
+    def about_another_source(sentence: str) -> bool:
+        verbs = [m.start() for p in (_SHIPMENT, _SUPPLY) if (m := p.search(sentence))]
+        lead = sentence[: min(verbs)] if verbs else ""
+        return any(name in lead for name in provinces) or any(
+            patterns[city.adcode].search(lead) for city in present
+        )
+
+    scoped = "。".join(
+        sentence
+        for sentence in re.split(r"[。！？；\n]", text)
+        if sentence.strip() and not about_another_source(sentence)
+    )
+    return [city for city in present if confirmed_destination(patterns[city.adcode], scoped)]
 
 
 def supported_volume(kg: float, text: str) -> bool:

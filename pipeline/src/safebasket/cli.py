@@ -41,6 +41,8 @@ from .state.repository import FileStore, Overrides, Snapshot
 
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[3]
+MAX_READS_PER_GROUP = 3
+MAX_PENDING = 600
 NOTICES: dict[Status, str | None] = {
     "healthy": None,
     "degraded_ingest": "部分新闻源不可用，曲线仅反映已收录事件，请以监管通报为准。",
@@ -64,23 +66,36 @@ def process(
     known = catalogue(state.events)
     today = now.astimezone(CST).date()
     for index, group in enumerate(groups):
-        primary = enrich(group[0])
-        candidates = [primary, *group[1:]]
-        readable = [a for a in candidates if usable(a)]
+        candidates = list(group)
+        article, result = None, None
+        readable = invalid = False
+        for position, original in enumerate(group[:MAX_READS_PER_GROUP]):
+            candidates[position] = article = enrich(original)
+            if not usable(article):
+                continue
+            readable = True
+            if article.source.key in state.seen or not reviewable(article, city_names):
+                continue
+            try:
+                result = extractor.extract(article, today, known)
+            except Unavailable as exc:
+                logger.warning("Extraction interrupted: %s", exc)
+                state.pending = [
+                    *state.pending,
+                    *(a for g in groups[index:] for a in g),
+                ][:MAX_PENDING]
+                return reports, "degraded_llm"
+            except InvalidExtraction:
+                invalid = True
+            if result:
+                break
         if not readable:
             continue
         processed += 1
-        article = next((a for a in readable if reviewable(a, city_names)), None)
-        result = None
-        try:
-            if article and article.source.key not in state.seen:
-                result = extractor.extract(article, today, known)
-        except Unavailable as exc:
-            logger.warning("Extraction interrupted: %s", exc)
-            state.pending = [a for g in groups[index:] for a in g][:600]
-            return reports, "degraded_llm"
-        except InvalidExtraction:
+        if invalid and not result:
             status = "degraded_llm"
+            state.pending = [*state.pending, *group][:MAX_PENDING]
+            continue
         if article and result:
             known |= catalogue([result])
             reports.append(
@@ -91,7 +106,7 @@ def process(
                     batch_id=batch_number(article.evidence),
                 )
             )
-        for item in [primary, *group]:
+        for item in [*candidates, *group]:
             state.seen[item.source.key] = today + timedelta(days=60)
     return reports, "degraded_ingest" if groups and not processed else status
 
