@@ -29,12 +29,11 @@ def effective_seizure_half_life(
     event: ActiveEvent,
     storage: Storage,
     params: Parameters,
-    seizure_scale: float = 1.0,
 ) -> float:
     vs = volume_scale(event.involved_volume_kg, event.volume_tier, event.supply_chain_level)
     vol_mult = min(1.35, max(0.85, (vs / 0.55) ** params.seizure_volume_exp))
     base = params.storages[storage].seizure_half_life_days[event.supply_chain_level]
-    return float(base * vol_mult * seizure_scale)
+    return float(base * vol_mult)
 
 
 def pre_exposure_window(event: ActiveEvent, storage: Storage, params: Parameters) -> float:
@@ -49,16 +48,8 @@ def pre_exposure_window(event: ActiveEvent, storage: Storage, params: Parameters
     return float(min(10.0, 0.75 * lam, base * vol_mult))
 
 
-def event_strength(
-    event: ActiveEvent,
-    storage: Storage,
-    params: Parameters,
-    media_elasticity: float | None = None,
-) -> float:
-    elasticity = (
-        params.media_coverage.prior_elasticity if media_elasticity is None else media_elasticity
-    )
-    return event_evidence(event, storage, params).strength(elasticity)
+def event_strength(event: ActiveEvent, storage: Storage, params: Parameters) -> float:
+    return event_evidence(event, storage, params).strength(params.media_coverage.prior_elasticity)
 
 
 class MarketState(NamedTuple):
@@ -142,14 +133,10 @@ def _market_state(
     params: Parameters,
     today: date,
     transit_variances: list[float] | None,
-    radius: int = TODAY,
-    shelf_scale: float = 1.0,
-    seizure_scale: float = 1.0,
-    media_elasticity: float | None = None,
 ) -> tuple[MarketState, Vector]:
     cfg = params.storages[storage]
     days = event.distribution_plan.release.days if event.distribution_plan else 1
-    offsets = np.arange(-radius - days + 1, radius + 1, dtype=np.float64)
+    offsets = np.arange(-TODAY - days + 1, TODAY + 1, dtype=np.float64)
     age = offsets + (today - event.release_start).days
     dt = np.array([p.estimated_transit_days for p in routes], dtype=np.float64)[:, None]
     mean = dt + params.supply_levels[event.supply_chain_level].dist_lag_days
@@ -165,7 +152,7 @@ def _market_state(
         variance,
         hops,
         np.asarray(cfg.weibull_shape_beta),
-        np.asarray(cfg.weibull_scale_lambda_days * shelf_scale),
+        np.asarray(cfg.weibull_scale_lambda_days),
         np.asarray(pre_exposure_window(event, storage, params)),
         np.asarray(params.pre_exposure_gain),
     )
@@ -180,11 +167,11 @@ def _market_state(
         controls = [event.control_date(route.target_adcode) for route in routes]
         ages = np.array([(today - d).days if d else -np.inf for d in controls])
         elapsed = np.maximum(0.0, offsets[days - 1 :] + ages[:, None])
-        half_life = effective_seizure_half_life(event, storage, params, seizure_scale)
+        half_life = effective_seizure_half_life(event, storage, params)
         decay = np.exp2(-elapsed / half_life)
     floor = cfg.seizure_residual_floor[event.supply_chain_level]
     weights = np.array([p.transfer_weight for p in routes], dtype=np.float64)[:, None]
-    scale = weights * event_strength(event, storage, params, media_elasticity)
+    scale = weights * event_strength(event, storage, params)
     physical = scale * state.active * (floor + (1.0 - floor) * decay)
     return MarketState(scale * state.arrived, physical), decay
 
@@ -206,31 +193,3 @@ def event_signal(
     control = rule.controlled_share + (1.0 - rule.controlled_share) * decay
     memory = np.asarray(share * control * np.exp2(-age / rule.half_life_days), dtype=np.float64)
     return EventSignal(state.active, (state.arrived - state.active) * memory)
-
-
-def impulse(
-    event: ActiveEvent,
-    storage: Storage,
-    routes: list[Propagation],
-    params: Parameters,
-    today: date,
-    transit_variances: list[float] | None = None,
-    shelf_scale: float = 1.0,
-    seizure_scale: float = 1.0,
-    media_elasticity: float | None = None,
-    *,
-    today_only: bool = False,
-) -> Vector:
-    state, _ = _market_state(
-        event,
-        storage,
-        routes,
-        params,
-        today,
-        transit_variances,
-        radius=0 if today_only else TODAY,
-        shelf_scale=shelf_scale,
-        seizure_scale=seizure_scale,
-        media_elasticity=media_elasticity,
-    )
-    return state.active

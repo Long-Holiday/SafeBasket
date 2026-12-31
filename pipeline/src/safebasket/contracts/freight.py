@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Annotated, Self
 
 from pydantic import Field, NonNegativeFloat, PositiveFloat, model_validator
@@ -27,6 +28,21 @@ class FreightMatrix(Contract):
         )
         if any([len(row) for row in table] != shape for table in tables):
             raise ValueError("Freight tables must be complete lower triangles")
+        return self
+
+
+class LogisticsFlowRecord(Contract):
+    origin_adcode: Adcode
+    target_adcode: Adcode
+    storage: Storage
+    volume_tons: PositiveFloat
+    mean_transit_days: PositiveFloat | None = None
+    observed_date: date | None = None
+
+    @model_validator(mode="after")
+    def distinct_endpoints(self) -> Self:
+        if self.origin_adcode == self.target_adcode:
+            raise ValueError("origin_adcode and target_adcode must differ")
         return self
 
 

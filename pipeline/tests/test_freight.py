@@ -7,9 +7,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from safebasket.contracts.calibration import LogisticsFlowRecord
-from safebasket.contracts.event import ActiveEvent
-from safebasket.contracts.freight import FlowKernel, FreightMatrix
+from safebasket.contracts.event import ActiveEvent, Food
+from safebasket.contracts.freight import FlowKernel, FreightMatrix, LogisticsFlowRecord
 from safebasket.contracts.reference import STORAGES
 from safebasket.model.flow_backtest import replay_destinations
 from safebasket.model.flow_kernel import (
@@ -288,3 +287,70 @@ def test_accessibility_ranks_the_central_plains_above_the_frontier():
             int(r[f"{storage}_reach_12h"]) <= int(r[f"{storage}_reach_24h"]) for r in table.values()
         )
     assert json.loads((REF / "freight_matrix.json").read_bytes())["codes"] == sorted(table)
+
+
+def test_fitted_kernels_recover_known_costs_and_transit_times(refs):
+    cities, freight, params = refs
+    rng = np.random.default_rng(7)
+    truth = freight.kernels["frozen"].model_copy(update={"cost_elasticity": 2.4, "home_bias": 0.5})
+    costs = FreightCosts(freight.matrix, params)
+    haul = costs.haul("frozen")
+    shares = source_shares(truth, haul.cost, costs.codes)
+    flows = [
+        LogisticsFlowRecord(
+            origin_adcode=costs.codes[i],
+            target_adcode=costs.codes[j],
+            storage="frozen",
+            volume_tons=float(count),
+            mean_transit_days=1.5 * float(haul.days[i, j]),
+        )
+        for j in range(0, len(costs.codes), 8)
+        for i, count in enumerate(rng.multinomial(400, shares[:, j]))
+        if count
+    ]
+    fitted = fit_kernels(flows, cities, costs)
+    assert fitted["frozen"].cost_elasticity == pytest.approx(2.4, abs=0.25)
+    assert fitted["frozen"].home_bias == pytest.approx(0.5, abs=0.25)
+    assert fitted["frozen"].transit_scale == pytest.approx(1.5, abs=0.05)
+    assert fitted["ambient"].transit_scale == 1.0
+    assert fitted["ambient"].log_supply.keys() == cities.keys()
+
+
+def test_kernel_fit_ignores_shipments_after_the_cutoff(refs, now):
+    cities, freight, params = refs
+    cutoff = now.date() - timedelta(days=1)
+    costs = FreightCosts(freight.matrix, params)
+    future = LogisticsFlowRecord(
+        origin_adcode="230100",
+        target_adcode="220100",
+        storage="frozen",
+        volume_tons=10000,
+        mean_transit_days=40.0,
+        observed_date=now.date(),
+    )
+    observed = future.model_copy(update={"observed_date": cutoff, "origin_adcode": "210100"})
+    assert fit_kernels([future], cities, costs, as_of=cutoff) == fit_kernels(
+        [], cities, costs, as_of=cutoff
+    )
+    assert fit_kernels([observed, future], cities, costs, as_of=cutoff) == fit_kernels(
+        [observed], cities, costs
+    )
+
+
+def test_secondary_redistribution_toggle_suppresses_l2_spill(refs, report):
+    cities, freight, params = refs
+    report.supply_chain_level = "L3"
+    report.origin_location = cities["230100"].location()
+    report.explicit_destinations = [cities["371300"].location()]
+    report.foods = [Food(name="冻猪肉", mention="冻猪肉", storage="frozen")]
+    event = activate(report)
+
+    with_sec = Network(cities, freight, params).spread(event, "frozen")
+    no_sec_params = params.model_copy(update={"secondary_redistribution": False})
+    without_sec = Network(cities, freight, no_sec_params).spread(event, "frozen")
+    assert set(without_sec) <= set(with_sec)
+    assert len(with_sec) > len(without_sec) or any(
+        with_sec[c].transfer_weight > without_sec[c].transfer_weight
+        for c in without_sec
+        if c not in ("230100", "371300")
+    )

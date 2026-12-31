@@ -14,11 +14,11 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import httpx
+from pydantic import Field, PositiveInt, model_validator
 
-from safebasket.contracts.calibration import InspectionRecord, LogisticsFlowRecord
 from safebasket.contracts.event import (
     BROAD_FOODS,
     UNKNOWN_VOLUME_TIERS,
@@ -28,9 +28,26 @@ from safebasket.contracts.event import (
     Source,
     clean_url,
 )
-from safebasket.contracts.reference import City, Level, Storage
+from safebasket.contracts.freight import LogisticsFlowRecord
+from safebasket.contracts.reference import Adcode, City, Contract, Level, Storage, Text
 from safebasket.reference import ROOT, reference
 from safebasket.state.deduplicator import activate
+
+
+class InspectionRecord(Contract):
+    inspection_date: date
+    adcode: Adcode
+    storage: Storage
+    sample_count: PositiveInt
+    fail_count: int = Field(ge=0)
+    source: Text | None = None
+
+    @model_validator(mode="after")
+    def bounded(self) -> Self:
+        if self.fail_count > self.sample_count:
+            raise ValueError("fail_count exceeds sample_count")
+        return self
+
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "

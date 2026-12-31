@@ -11,7 +11,6 @@ import yaml
 from pydantic import TypeAdapter
 
 from .contracts.budget import Budget
-from .contracts.calibration import CalibrationArtifact
 from .contracts.event import (
     CST,
     Alert,
@@ -354,12 +353,7 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
             state, cities, rules, now, args.lookback_hours, None if replay else record_dir, replay
         )
         state.meta.record(status, now)
-    calibration = (
-        CalibrationArtifact.model_validate_json(args.calibration.read_bytes())
-        if args.calibration
-        else None
-    )
-    forecast = Forecast(cities, freight, params, today, calibration=calibration)
+    forecast = Forecast(cities, freight, params, today)
     state.events = aggregate(
         state.events,
         [*reports, *overrides.add_events],
@@ -375,7 +369,6 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
         active_event_count=len(visible),
         pipeline_status=status,
         degraded_notice=NOTICES[status],
-        calibration_status="calibrated" if calibration else "uncalibrated",
     )
     if not args.dry_run:
         out.parent.mkdir(parents=True, exist_ok=True)

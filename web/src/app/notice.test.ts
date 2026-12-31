@@ -10,7 +10,6 @@ const meta: Meta = {
   active_event_count: 0,
   pipeline_status: "healthy",
   degraded_notice: null,
-  calibration_status: "uncalibrated",
 };
 
 it("提示只来自后端文案和断网状态，数据日期较早时不提示", () => {

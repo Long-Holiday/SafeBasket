@@ -143,7 +143,7 @@ SafeBasket
 
 ## 文档
 
-- [风险模型](docs/model.md)：假设、校准、回测和局限
+- [风险模型](docs/model.md)：假设、拟合、回测和局限
 - [新闻抽取与评估](docs/extraction.md)：食材识别、事件归并、录制和回放
 - [数据契约与运维](docs/operations.md)：产物格式、状态文件和自动部署
 - [后端](pipeline/README.md) · [前端](web/README.md) · [参考数据](data_ref/README.md)

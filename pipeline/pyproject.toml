@@ -22,6 +22,7 @@ dev = [
     "ruff>=0.11,<1",
     "mypy>=1.15,<2",
     "import-linter>=2.1,<3",
+    "grimp>=3,<4",
     "types-pyyaml",
 ]
 
@@ -53,12 +54,6 @@ layers = [
   "safebasket.ingest | safebasket.extract | safebasket.state | safebasket.model | safebasket.publish | safebasket.reference",
   "safebasket.contracts",
 ]
-
-[[tool.importlinter.contracts]]
-name = "Calibration builds on independent estimators"
-type = "layers"
-containers = ["safebasket.model"]
-layers = ["backtest", "calibration", "empirical_bayes | hazard | metrics"]
 
 [[tool.importlinter.contracts]]
 name = "Offline numerical kernel"

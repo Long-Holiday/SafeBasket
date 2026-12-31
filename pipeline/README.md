@@ -21,14 +21,14 @@ uv run --env-file .env safebasket run
 
 | 模块 | 职责 |
 | --- | --- |
-| `cli.py` | 命令行参数，以及 `run`、`calibrate`、`backtest` 三个子命令 |
+| `cli.py` | `run` 子命令的命令行参数 |
 | `pipeline.py` | 串联采集、抽取、计算和发布 |
 | `reference.py` | 加载并校验 `data_ref/` 中的参考数据 |
 | `recording.py` | 录制在线运行，离线回放 |
 | `ingest/` | 新闻检索、正文下载、DeepSeek Fetch 回退和限速 |
 | `extract/` | 预筛、模型抽取和原文核验 |
 | `state/` | 事件归并和运行状态 |
-| `model/` | 物流扩散、风险曲线、校准和回测，不访问网络 |
+| `model/` | 物流扩散、风险曲线和流向回测，不访问网络 |
 | `publish/` | 生成并校验静态数据 |
 | `contracts/` | 各阶段共用的数据类型 |
 
@@ -36,6 +36,6 @@ uv run --env-file .env safebasket run
 
 ## 文档
 
-- [风险模型](../docs/model.md)：假设、校准、回测和局限
+- [风险模型](../docs/model.md)：假设、拟合、回测和局限
 - [新闻抽取与评估](../docs/extraction.md)：食材识别、事件归并、录制和回放
 - [数据契约与运维](../docs/operations.md)：产物格式、状态文件、人工修正和自动部署

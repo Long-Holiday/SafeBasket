@@ -6,8 +6,7 @@ import numpy as np
 import yaml
 from pydantic import TypeAdapter
 
-from safebasket.contracts.calibration import LogisticsFlowRecord
-from safebasket.contracts.freight import FreightMatrix
+from safebasket.contracts.freight import FreightMatrix, LogisticsFlowRecord
 from safebasket.contracts.reference import City, Parameters, Storage
 from safebasket.model.flow_kernel import fit_kernels
 from safebasket.model.freight import FreightCosts

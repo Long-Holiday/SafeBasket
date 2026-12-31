@@ -3,7 +3,6 @@ from datetime import timedelta
 import numpy as np
 import pytest
 
-from safebasket.contracts.calibration import InspectionRecord
 from safebasket.contracts.event import (
     DistributionPlan,
     ProcessingStage,
@@ -13,8 +12,8 @@ from safebasket.contracts.event import (
 )
 from safebasket.contracts.output import TODAY
 from safebasket.model.distribution import release_flows
-from safebasket.model.hazard import as_of_events, prepare_terms, raw_hazards_for_records
-from safebasket.model.impulse_curve import impulse
+from safebasket.model.evidence import as_of_events
+from safebasket.model.impulse_curve import event_signal
 from safebasket.model.risk_fusion import Forecast
 from safebasket.state.deduplicator import activate
 
@@ -81,38 +80,32 @@ def test_documented_chain_is_causal_and_conserves_shares(chain, refs):
     assert traces[active.event_id].is_seized and canned.control_date is None
 
 
-def test_daily_cohorts_equal_single_release_average_and_match_calibration(chain, refs):
+def test_daily_cohorts_equal_single_release_average(chain, refs):
     event = activate(chain)
     plan = event.distribution_plan
     day = chain.media_sources[-1].published_at
     forecast = Forecast(*refs, day)
     route = forecast.network.spread(event, "chilled")["230100"]
-    sustained = impulse(event, "chilled", [route], refs[2], day)
+    sustained = event_signal(event, "chilled", [route], refs[2], day).physical
     pulses = []
     for i in range(plan.release.days):
         d = plan.release.first + timedelta(days=i)
         single = plan.model_copy(update={"release": ReleaseWindow(first=d, last=d)})
         pulses.append(
-            impulse(
+            event_signal(
                 event.model_copy(update={"distribution_plan": single}),
                 "chilled",
                 [route],
                 refs[2],
                 day,
-            )
+            ).physical
         )
     np.testing.assert_allclose(sustained, np.mean(pulses, axis=0), atol=1e-12)
-    for code, storage, impact in forecast.impacts(event):
+    for _, _, impact in forecast.impacts(event):
         if impact.propagation.relation == "inferred":
             continue
         first = impact.flow.event.release_start
         assert not impact.values[: max(0, TODAY + (first - day).days + 1)].any()
-        record = InspectionRecord(
-            inspection_date=day, adcode=code, storage=storage, sample_count=1, fail_count=0
-        )
-        terms = prepare_terms([record], storage, [event], forecast.network, refs[2])
-        hazard = raw_hazards_for_records(terms, 1.0, 1.0, refs[2].media_coverage.prior_elasticity)
-        assert -np.expm1(-hazard[0]) == pytest.approx(impact.values[TODAY])
 
 
 def test_reject_unsupported_processing_and_overlapping_releases(chain, refs):

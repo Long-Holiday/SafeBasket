@@ -8,8 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import minimize
 
-from safebasket.contracts.calibration import LogisticsFlowRecord
-from safebasket.contracts.freight import FlowKernel, FlowKernels
+from safebasket.contracts.freight import FlowKernel, FlowKernels, LogisticsFlowRecord
 from safebasket.contracts.reference import STORAGES, City, Storage
 
 from .freight import FreightCosts, Matrix

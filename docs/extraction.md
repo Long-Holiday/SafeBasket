@@ -8,7 +8,7 @@
 
 抽检通报点名多家互不相关的店铺时，模型把首家写入主字段，其余逐家写入 `other_findings`，抽取后拆成各自独立的事件，标题、摘要、严重度和供应链级别互不沿用。原文中归属不同店铺的食材若被合并到同一条，或拆出的条目没有写明自己的食材，该回答会被打回重抽。归并时，来自同一篇报道且食材不重叠的事件不会合并。
 
-预测参数不按食材单独设置，由 `storage` 对应到 `food_params.yaml` 的六类储运参数：`chilled` 冷鲜、`frozen` 冷冻、`perishable` 短保、`durable` 耐储、`live` 鲜活水产、`ambient` 常温。校准用的抽检与物流记录同样以 `storage` 标注。
+预测参数不按食材单独设置，由 `storage` 对应到 `food_params.yaml` 的六类储运参数：`chilled` 冷鲜、`frozen` 冷冻、`perishable` 短保、`durable` 耐储、`live` 鲜活水产、`ambient` 常温。拟合流向用的物流记录同样以 `storage` 标注。
 
 ## 真实样本录制与离线评估
 

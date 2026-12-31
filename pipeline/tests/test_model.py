@@ -5,7 +5,6 @@ import numpy as np
 import pytest
 from scipy.special import gammainc
 
-from safebasket.contracts.calibration import InspectionRecord
 from safebasket.contracts.event import (
     TIERS,
     UNKNOWN_VOLUME_TIERS,
@@ -18,18 +17,25 @@ from safebasket.contracts.event import (
 from safebasket.contracts.output import TODAY
 from safebasket.contracts.reference import LEVELS, NATION, STORAGES, Parameters
 from safebasket.extract.evidence import confirmed_no_distribution
+from safebasket.model.evidence import as_of_events
 from safebasket.model.graph_diffusion import Network
-from safebasket.model.hazard import as_of_events, prepare_terms, raw_hazards_for_records
 from safebasket.model.impulse_curve import (
+    EventSignal,
     effective_seizure_half_life,
     event_signal,
     event_strength,
-    impulse,
     media_coverage_score,
     pre_exposure_window,
     renewal_psi_batch,
 )
-from safebasket.model.risk_fusion import EXPLANATION_SCORE_FLOOR, Forecast, fuse, percentages
+from safebasket.model.risk_fusion import (
+    EXPLANATION_SCORE_FLOOR,
+    Forecast,
+    Impact,
+    fuse,
+    percentages,
+    series_for,
+)
 from safebasket.publish.emitter import band, reach_of
 from safebasket.state.deduplicator import activate, aggregate
 
@@ -44,7 +50,7 @@ def test_space_time_and_seizure_invariants(report, refs, now):
     assert len(dest.path_cities) <= 4 and dest.estimated_transit_days > 0
 
     def curve(e, storage):
-        return impulse(e, storage, [local, dest], refs[2], now.date())
+        return event_signal(e, storage, [local, dest], refs[2], now.date()).physical
 
     frozen = curve(event, "frozen")
     fresh = curve(event, "chilled")
@@ -83,25 +89,13 @@ def test_destination_control_is_sourced_dated_and_city_specific(report, refs, no
     assert event.control_date("220100") is None
     net = Network(*refs)
     routes = [net.spread(event, "frozen")[code] for code in ("140100", "220100")]
-    prior = impulse(
+    prior = event_signal(
         event.model_copy(update={"destination_control_sources": {}}), "frozen", routes, refs[2], day
-    )
-    updated = impulse(event, "frozen", routes, refs[2], day)
+    ).physical
+    updated = event_signal(event, "frozen", routes, refs[2], day).physical
     np.testing.assert_allclose(updated[1], prior[1])
     np.testing.assert_allclose(updated[0, : TODAY + 2], prior[0, : TODAY + 2])
     assert updated[0, TODAY + 2] < prior[0, TODAY + 2]
-    records = [
-        InspectionRecord(
-            inspection_date=day + timedelta(days=2),
-            adcode=code,
-            storage="frozen",
-            sample_count=1,
-            fail_count=0,
-        )
-        for code in ("140100", "220100")
-    ]
-    terms = prepare_terms(records, "frozen", [event], net, refs[2])
-    assert [row[0].seizure_elapsed for row in terms] == [1.0, None]
 
 
 def test_noisy_or_numerical_stability_and_attribution():
@@ -180,18 +174,6 @@ def test_repeated_event_updates_are_visible_once_and_only_after_publication(repo
     for when, observed in [(day, original), (later, merged)]:
         forecast = Forecast(*refs, when)
         assert list(forecast.compute(events)) == list(forecast.compute([observed]))
-
-    records = [
-        InspectionRecord(
-            inspection_date=d, adcode="140100", storage="frozen", sample_count=5, fail_count=0
-        )
-        for d in (day, later)
-    ]
-    net = Network(*refs)
-    early, late = prepare_terms(records, "frozen", events, net, refs[2])
-    assert early == prepare_terms(records[:1], "frozen", [original], net, refs[2])[0]
-    assert late == prepare_terms(records[1:], "frozen", [merged], net, refs[2])[0]
-    assert len(late) == 1 and late[0].weight >= refs[2].supply_levels["L3"].explicit_floor
 
 
 def test_ttl_retains_only_significant_tail(report, refs):
@@ -296,8 +278,12 @@ def test_renewal_convolution_broadens_with_transit_variance(report, refs, now):
     event = activate(report)
     event.is_seized_or_recalled = False
     routes = list(Network(*refs).spread(event, "frozen").values())[:2]
-    low_var = impulse(event, "frozen", routes, refs[2], now.date(), transit_variances=[0.0, 0.0])
-    high_var = impulse(event, "frozen", routes, refs[2], now.date(), transit_variances=[0.0, 6.0])
+    low_var = event_signal(
+        event, "frozen", routes, refs[2], now.date(), transit_variances=[0.0, 0.0]
+    ).physical
+    high_var = event_signal(
+        event, "frozen", routes, refs[2], now.date(), transit_variances=[0.0, 6.0]
+    ).physical
     np.testing.assert_allclose(low_var[0], high_var[0])
     assert high_var[1].max() < low_var[1].max()
 
@@ -319,8 +305,8 @@ def test_parameter_monotonicity_hub_l2_coverage_and_ambient_distinct(report, ref
     assert set(net.spread(event, "ambient")) != set(net.spread(event, "frozen"))
     local = [net.spread(event, "frozen")["230100"]]
     day = now.date() + timedelta(days=40)
-    amb = impulse(event, "ambient", local, params, day)[0, 14]
-    frz = impulse(event, "frozen", local, params, day)[0, 14]
+    amb = event_signal(event, "ambient", local, params, day).physical[0, 14]
+    frz = event_signal(event, "frozen", local, params, day).physical[0, 14]
     assert amb > frz
 
 
@@ -360,7 +346,9 @@ def test_media_coverage_scale_monotonic_and_resists_single_source_spam(report, r
                 "is_seized_or_recalled": False,
             }
         )
-        return float(impulse(activate(rep), "frozen", local, params, now.date())[0].max())
+        return float(
+            event_signal(activate(rep), "frozen", local, params, now.date()).physical[0].max()
+        )
 
     assert peak(single_self) < peak(spam_self) < peak(distinct_plain) < peak(sustained_central)
 
@@ -630,7 +618,7 @@ def test_scale_severity_monotonicity_and_minor_l2_bounded(report, refs):
             assert band(max(series["杂粮煎饼"].scores)) == "low"
 
 
-def test_attribution_floor_and_calibration_parity(report, refs):
+def test_low_band_scores_keep_their_attribution(report, refs):
     cities, freight, params = refs
     inc = date(2026, 12, 11)
     event = activate(
@@ -670,50 +658,6 @@ def test_attribution_floor_and_calibration_parity(report, refs):
             low_band_attributed.append(city.adcode)
     assert low_band_attributed
 
-    net = Network(cities, freight, params)
-    for seized in (True, False):
-        ev = activate(
-            report.model_copy(
-                update={
-                    "is_seized_or_recalled": seized,
-                    "exposure_or_seizure_date": report.incident_date + timedelta(days=2)
-                    if seized
-                    else None,
-                    "media_sources": [
-                        Source(
-                            media="央视新闻",
-                            url="https://example.org/par-causal",
-                            published_at=report.incident_date,
-                        )
-                    ],
-                }
-            )
-        )
-        for day_offset in (0, 7):
-            check_day = ev.incident_date + timedelta(days=day_offset)
-            for st in ("chilled", "frozen"):
-                spread = net.spread_with_variance(ev, st)
-                recs = [
-                    InspectionRecord(
-                        inspection_date=check_day,
-                        adcode=code,
-                        storage=st,
-                        sample_count=10,
-                        fail_count=0,
-                    )
-                    for code in list(spread)[:5]
-                ]
-                terms = prepare_terms(recs, st, [ev], net, params)
-                h_cal = raw_hazards_for_records(
-                    terms, 1.0, 1.0, params.media_coverage.prior_elasticity
-                )
-                routes = [spread[r.adcode].propagation for r in recs]
-                variances = [spread[r.adcode].transit_variance for r in recs]
-                p_inf = impulse(ev, st, routes, params, check_day, transit_variances=variances)[
-                    :, TODAY
-                ]
-                np.testing.assert_allclose(h_cal, -np.log1p(-p_inf), atol=1e-10)
-
 
 def test_pre_exposure_accumulation_invariants(report, refs, now):
     cities, freight, params = refs
@@ -740,9 +684,9 @@ def test_pre_exposure_accumulation_invariants(report, refs, now):
             "volume_tier": "massive_over_100t",
         }
     )
-    zero_curve = impulse(large_ev, "frozen", local_route, no_pre, now.date())[0]
-    small_curve = impulse(small_ev, "frozen", local_route, params, now.date())[0]
-    large_curve = impulse(large_ev, "frozen", local_route, params, now.date())[0]
+    zero_curve = event_signal(large_ev, "frozen", local_route, no_pre, now.date()).physical[0]
+    small_curve = event_signal(small_ev, "frozen", local_route, params, now.date()).physical[0]
+    large_curve = event_signal(large_ev, "frozen", local_route, params, now.date()).physical[0]
     assert not zero_curve[:10].any()
     assert large_curve[9] > small_curve[9] > zero_curve[9] == 0.0
     assert large_curve.max() > zero_curve.max()
@@ -779,15 +723,54 @@ def test_severity_decides_the_band_of_a_single_shop_with_one_report(report, refs
     peaks = [
         round(
             100
-            * impulse(
+            * event_signal(
                 shop.model_copy(update={"hazard_severity": severity}),
                 storage,
                 [route],
                 refs[2],
                 day,
-            ).max()
+            ).physical.max()
         )
         for severity in range(1, 6)
     ]
     assert peaks == sorted(set(peaks))
     assert [band(peaks[s - 1]) for s in (1, 2, 4, 5)] == ["low", "low", "medium", "medium"]
+
+
+def test_as_of_events_is_strictly_causal(report):
+    d0 = report.incident_date
+    report.media_sources = [
+        Source(
+            media="地市报", url="https://example.org/early", published_at=d0 + timedelta(days=1)
+        ),
+        Source(
+            media="央视新闻", url="https://example.org/late", published_at=d0 + timedelta(days=4)
+        ),
+    ]
+    report.is_seized_or_recalled = True
+    report.exposure_or_seizure_date = d0 + timedelta(days=3)
+    report.confirmed_no_distribution = False
+    event = activate(report)
+
+    assert as_of_events([event], d0) == []
+    (mid,) = as_of_events([event], d0 + timedelta(days=2))
+    assert not mid.is_seized_or_recalled and mid.exposure_or_seizure_date is None
+    assert len(mid.media_sources) == 1 and mid.scale < event.scale
+    (full,) = as_of_events([event], d0 + timedelta(days=5))
+    assert full.is_seized_or_recalled and len(full.media_sources) == 2
+
+    nd_rep = report.model_copy(
+        update={"explicit_destinations": [], "confirmed_no_distribution": True}
+    )
+    (censored,) = as_of_events([activate(nd_rep)], d0 + timedelta(days=2))
+    assert not censored.is_seized_or_recalled and not censored.confirmed_no_distribution
+
+
+def test_unresolved_signal_adds_to_exposure_and_is_explained(report, refs):
+    event = activate(report)
+    route = Network(*refs).spread(event, "frozen")["140100"]
+    signal, unresolved = np.full(29, 0.4), np.full(29, 0.3)
+    traces = {}
+    series = series_for([Impact(event, route, EventSignal(signal, unresolved))], "冻猪肉", traces)
+    assert series.today_score == 70 and event.event_id in traces
+    assert "缺少当地处置确认" in series.point_explanations[TODAY][0].reason

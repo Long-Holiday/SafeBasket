@@ -17,7 +17,7 @@ def main() -> None:
     parser.add_argument("event_id")
     parser.add_argument("window_center", type=date.fromisoformat)
     args = parser.parse_args()
-    events, _, _, _ = load_real_dataset(ROOT / "data_ref/real_inspections")
+    events, _, _ = load_real_dataset(ROOT / "data_ref/real_inspections")
     event = next((e for e in events if e.event_id == args.event_id), None)
     if not event or not event.is_seized_or_recalled or event.confirmed_no_distribution:
         parser.error("Expected a controlled event with possible distribution")

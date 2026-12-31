@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import { TODAY } from "@/shared/contract/risk";
 import { bandOf } from "@/shared/contract/wording";
 import { monthDay, weekday } from "@/shared/lib/date";
@@ -14,10 +13,9 @@ interface Props {
   series: Record<string, { scores: number[] }>;
   day: number;
   onDay: (day: number) => void;
-  children?: ReactNode;
 }
 
-export function TrendSection({ food, caption, dates, series, day, onDay, children }: Props) {
+export function TrendSection({ food, caption, dates, series, day, onDay }: Props) {
   const scores = series[food]?.scores ?? [];
   const score = scores[day] ?? 0;
   const date = dates[day] ?? "";
@@ -35,7 +33,6 @@ export function TrendSection({ food, caption, dates, series, day, onDay, childre
         </p>
       </header>
       <TrendChart name={food} dates={dates} scores={scores} day={day} onDay={onDay} />
-      {children}
       <DailyTable dates={dates} series={series} />
     </section>
   );

@@ -4,9 +4,8 @@ from datetime import date, timedelta
 
 import numpy as np
 
-from safebasket.contracts.calibration import LogisticsFlowRecord
 from safebasket.contracts.event import ActiveEvent
-from safebasket.contracts.freight import Freight
+from safebasket.contracts.freight import Freight, LogisticsFlowRecord
 from safebasket.contracts.reference import STORAGES, City, Parameters, Storage
 
 from .flow_kernel import fit_kernels, mean_log_share, observed_batches, source_shares

@@ -24,7 +24,6 @@ export const metaSchema = z.object({
   active_event_count: z.int(),
   pipeline_status: z.enum(["healthy", "degraded_ingest", "degraded_llm", "simulation"]),
   degraded_notice: z.nullable(z.string()),
-  calibration_status: z.enum(["uncalibrated", "calibrated"]),
 });
 
 const brief = {
@@ -76,10 +75,6 @@ const series = z.object({
       }),
     ),
   ),
-  calibrated_fail_prob: z.nullable(unit),
-  baseline_fail_prob: z.nullable(unit),
-  fail_prob_ci90: z.nullable(z.tuple([unit, unit])),
-  risk_ratio: z.nullable(z.number()),
 });
 
 export const citySchema = z.object({
