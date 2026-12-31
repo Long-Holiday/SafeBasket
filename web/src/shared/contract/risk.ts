@@ -173,7 +173,7 @@ export const boardSchema = z.object({
   companies: z.array(
     z.object({
       name: z.string(),
-      adcode: z.nullable(z.string()),
+      adcode: z.string(),
       mentions: z
         .array(z.object({ title: z.string(), is_dated: z.boolean(), source }))
         .check(z.minLength(1)),

@@ -93,7 +93,7 @@ class Mention(Contract):
 
 class Company(Contract):
     name: Text
-    adcode: Adcode | None
+    adcode: Adcode
     mentions: list[Mention] = Field(min_length=1)
     foods: list[Text]
     failures: list[Failure]

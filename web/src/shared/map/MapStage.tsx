@@ -13,7 +13,7 @@ interface Props {
   label: string;
   scene: Scene;
   hint: string;
-  uncovered: string;
+  uncovered?: string;
   note?: string | null;
   filters?: ReactNode;
   below?: ReactNode;
@@ -60,7 +60,7 @@ export function MapStage({ label, scene, hint, uncovered, note, filters, below, 
                     {tone.label}
                   </li>
                 ))}
-                <li>{uncovered}</li>
+                {uncovered && <li>{uncovered}</li>}
               </ul>
               <p className={styles.source}>
                 底图：<a href="https://lbs.qq.com/" target="_blank" rel="noreferrer">腾讯位置服务</a>

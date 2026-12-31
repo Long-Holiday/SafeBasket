@@ -36,22 +36,6 @@
   color: var(--ink-soft);
   font-size: var(--small);
 }
-.search {
-  display: grid;
-  gap: 0.4rem;
-  max-width: 24rem;
-  font-weight: 700;
-}
-.search input {
-  width: 100%;
-  min-height: var(--tap);
-  padding: 0 0.8rem;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--round);
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-}
 .cards,
 .notices,
 .notices ul {

@@ -252,7 +252,7 @@ test("断网后仍能打开上次的城市并说明数据来自缓存", async ({
   await expect(trendOf(page, food)).toBeVisible();
 });
 
-test("问题企业按城市标在地图上，可按食品查找，地点不明的单独列出", async ({ page }) => {
+test("问题企业全部按城市标在地图上，点击城市查看名单", async ({ page }) => {
   await openWithMap(page);
   const companies = page.getByRole("region", { name: "问题企业", exact: true });
   await companies.scrollIntoViewIfNeeded();
@@ -262,13 +262,9 @@ test("问题企业按城市标在地图上，可按食品查找，地点不明�
   await expect(companies.getByRole("status")).toHaveText("哈尔滨：1 家");
   await expect(companies.getByRole("heading", { level: 3 })).toHaveText(["模拟海味食品有限公司"]);
   await companies.getByRole("button", { name: "返回全国" }).click();
-  await companies.getByRole("button", { name: "地点不明的 1 家" }).click();
-  await expect(companies.getByRole("heading", { level: 3 })).toHaveText(["模拟城区惠民生鲜超市"]);
-  await companies.getByRole("button", { name: "返回全国" }).click();
-  await companies.getByRole("searchbox").fill("芒果");
-  await expect(companies.getByRole("heading", { level: 3 })).toHaveText(["模拟城区惠民生鲜超市"]);
-  await companies.getByRole("searchbox").fill("没有这家店");
-  await expect(companies.getByRole("status")).toContainText("不代表检测合格");
+  await expect(companies.getByRole("status")).toHaveText("全国：2 家");
+  await companies.getByRole("button", { name: /上海/ }).click();
+  await expect(companies.getByRole("heading", { level: 3 })).toHaveText(["模拟城区惠民生鲜超市（上海店）"]);
 });
 
 test("市监局通告标明是否计入指数并列出点名企业", async ({ page }) => {

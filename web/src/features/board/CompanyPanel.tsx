@@ -8,7 +8,6 @@ import { CityRanking } from "@/shared/ui/CityRanking";
 import { Loaded } from "@/shared/ui/Loaded";
 import styles from "./Board.module.css";
 import { CompanyList } from "./CompanyList";
-import { countByCity, matching } from "./search";
 
 const COMPANY_SCALE: Scale = [
   { floor: 0, label: "没有被点名的企业" },
@@ -17,15 +16,17 @@ const COMPANY_SCALE: Scale = [
   { floor: 10, label: "10 家以上" },
 ];
 
-type Place = { adcode: string | null };
+function countByCity(companies: Company[]): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>();
+  for (const { adcode } of companies) counts.set(adcode, (counts.get(adcode) ?? 0) + 1);
+  return counts;
+}
 
 function CompanyMap({ companies, home }: { companies: Company[]; home: string | null }) {
-  const [query, setQuery] = useState("");
-  const [place, setPlace] = useState<Place | null>(null);
+  const [place, setPlace] = useState<string | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
-  const found = useMemo(() => matching(companies, query), [companies, query]);
-  const values = useMemo(() => countByCity(found), [found]);
-  const active = hovered ?? place?.adcode ?? null;
+  const values = useMemo(() => countByCity(companies), [companies]);
+  const active = hovered ?? place;
   const scene = useMemo(
     () => ({ values, scale: COMPANY_SCALE, labelFrom: 1, home, active, origin: null, reach: [] }),
     [values, home, active],
@@ -33,26 +34,20 @@ function CompanyMap({ companies, home }: { companies: Company[]; home: string | 
   const ranking = [...values]
     .map(([adcode, score]) => ({ adcode, score, note: cityOf(adcode).province }))
     .sort((a, b) => b.score - a.score);
-  const unplaced = found.filter((company) => !company.adcode).length;
-  const listed = place ? found.filter((company) => company.adcode === place.adcode) : found;
-  const where = place ? (place.adcode ? cityOf(place.adcode).name : "地点不明") : "全国";
+  const listed = place ? companies.filter((company) => company.adcode === place) : companies;
+  const where = place ? cityOf(place).name : "全国";
 
   return (
     <MapStage
       label="问题企业地图"
       scene={scene}
       hint="颜色只表示被点名的企业数量，不代表当地食品风险。点击城市查看名单。"
-      uncovered="地点不明的企业不在图上"
       onHover={setHovered}
       onPick={(adcode) => {
         setHovered(null);
-        setPlace({ adcode });
+        setPlace(adcode);
       }}
     >
-      <label className={styles.search}>
-        查企业或食品
-        <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
-      </label>
       <p role="status">
         {listed.length > 0
           ? `${where}：${listed.length} 家`
@@ -64,25 +59,10 @@ function CompanyMap({ companies, home }: { companies: Company[]; home: string | 
         </button>
       )}
       <div className={styles.results}>
-        {place || query.trim() ? (
+        {place ? (
           <CompanyList companies={listed} />
         ) : (
-          <>
-            <CityRanking
-              rows={ranking}
-              limit={ranking.length}
-              onPick={(adcode) => setPlace({ adcode })}
-            />
-            {unplaced > 0 && (
-              <button
-                type="button"
-                className={styles.back}
-                onClick={() => setPlace({ adcode: null })}
-              >
-                地点不明的 {unplaced} 家
-              </button>
-            )}
-          </>
+          <CityRanking rows={ranking} limit={ranking.length} onPick={setPlace} />
         )}
       </div>
     </MapStage>

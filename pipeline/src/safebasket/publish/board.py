@@ -1,3 +1,4 @@
+import logging
 from collections import defaultdict
 from collections.abc import Iterable
 
@@ -12,14 +13,27 @@ from safebasket.contracts.board import (
     trade_name,
 )
 from safebasket.contracts.event import ActiveEvent
-from safebasket.contracts.reference import NATION
+from safebasket.contracts.reference import NATION, City
 
-from .places import Gazetteer
+from .places import NATIONAL_SEAT, Gazetteer
+
+logger = logging.getLogger(__name__)
 
 
 def full_names(subjects: Iterable[str]) -> list[str]:
     names = [name for name in dict.fromkeys(map(trade_name, subjects)) if identifiable(name)]
     return [name for name in names if not any(name != other and name in other for other in names)]
+
+
+def stated_city(
+    name: str, address: str | None, region: str | None, gazetteer: Gazetteer
+) -> City | None:
+    if city := gazetteer.locate(name) or (gazetteer.locate(address) if address else None):
+        return city
+    if province := gazetteer.province(name) or (gazetteer.province(address) if address else None):
+        return gazetteer.locate_abbreviated(name, province) or gazetteer.capitals[province]
+    nearby = gazetteer.locate_abbreviated(name, region) if region else None
+    return nearby or (gazetteer.locate_abbreviated(name) if is_producer(name) else None)
 
 
 def companies(
@@ -31,21 +45,19 @@ def companies(
     mentions: dict[str, list[Mention]] = defaultdict(list)
     foods: dict[str, list[str]] = defaultdict(list)
     known = {trade_name(profile.name): profile for profile in profiles}
-    adcodes: dict[str, str] = {}
+    stated: dict[str, str] = {}
+    assumed: dict[str, str] = {}
 
-    def place(name: str, province: str | None, scene: str | None) -> None:
+    def place(name: str, region: str | None, scene: str | None) -> None:
         address = known[name].address if name in known else None
-        city = (
-            gazetteer.locate(name)
-            or (gazetteer.locate(address) if address else None)
-            or gazetteer.locate(name, province)
-        )
-        if adcode := city.adcode if city else None if is_producer(name) else scene:
-            adcodes.setdefault(name, adcode)
+        if city := stated_city(name, address, region, gazetteer):
+            stated.setdefault(name, city.adcode)
+        elif scene:
+            assumed.setdefault(name, scene)
 
     for event in events:
         origin = event.origin_location
-        scene = None if origin == NATION else origin.adcode
+        scene = (gazetteer.capitals[NATIONAL_SEAT] if origin == NATION else origin).adcode
         source = max(event.media_sources, key=lambda s: (s.weight, s.published_at, s.url))
         for name in full_names(event.subjects):
             place(name, origin.province, scene)
@@ -58,7 +70,7 @@ def companies(
             )
             foods[name] += event.food_names
     for notice in notices:
-        issuer = gazetteer.locate(notice.issuer)
+        issuer = gazetteer.regulator_seat(notice.issuer)
         for finding in notice.findings:
             name = trade_name(finding.company)
             place(name, gazetteer.province(notice.issuer), issuer.adcode if issuer else None)
@@ -72,7 +84,11 @@ def companies(
             if finding.food:
                 foods[name].append(finding.food)
     listed = []
-    for name, found in mentions.items():
+    adcodes = assumed | stated
+    if unplaced := mentions.keys() - adcodes.keys():
+        logger.warning("Companies without a known regulator city left out: %s", sorted(unplaced))
+    for name, adcode in adcodes.items():
+        found = mentions[name]
         profile = known.get(name)
         failures = (
             [f for f in profile.failures if not any(same_food(f.food, x) for x in foods[name])]
@@ -88,7 +104,7 @@ def companies(
         listed.append(
             Company(
                 name=name,
-                adcode=adcodes.get(name),
+                adcode=adcode,
                 mentions=sorted(
                     found, key=lambda m: (m.source.published_at, m.title), reverse=True
                 ),

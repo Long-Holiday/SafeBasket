@@ -36,6 +36,10 @@ class City(Location):
     def short(self) -> str:
         return self.city.removesuffix("市")
 
+    @property
+    def is_capital(self) -> bool:
+        return self.adcode.endswith(("0100", "0000"))
+
     def location(self) -> Location:
         return Location(province=self.province, city=self.city, adcode=self.adcode)
 

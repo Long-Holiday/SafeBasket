@@ -20,7 +20,7 @@ from safebasket.extract.deepseek_client import Unavailable
 from safebasket.extract.evidence import relays_official_notice
 from safebasket.ingest.deepseek_search import CNY_PER_SEARCH, DeepSeekSearch
 from safebasket.pipeline import process, survey
-from safebasket.publish.board import companies
+from safebasket.publish.board import companies, stated_city
 from safebasket.publish.places import Gazetteer
 from safebasket.state.deduplicator import activate
 from safebasket.state.repository import FileStore, Snapshot
@@ -217,8 +217,8 @@ def test_companies_with_known_foods_come_before_newer_bare_names(report, notice,
 
 
 def test_companies_are_placed_only_on_stated_or_corroborated_cities(gazetteer):
-    def code(name, province=None):
-        city = gazetteer.locate(name, province)
+    def code(name, region=None):
+        city = stated_city(name, None, region, gazetteer)
         return city and city.adcode
 
     assert code("兰陵县瑶瑶食品厂") == "371300"
@@ -227,15 +227,44 @@ def test_companies_are_placed_only_on_stated_or_corroborated_cities(gazetteer):
     assert code("山东省枣庄市薛城区京瑞蔬果超市") == "370400"
     assert code("青岛中山路便利店") == "370200"
     assert code("高唐麦嘉食品厂", "山东省") == "371500"
-    assert code("高唐麦嘉食品厂", "广东省") is None
-    assert code("吉林省吉陶坊酒业有限公司") is None and code("吉林市某店") == "220200"
+    assert code("昌图奉鼎食品有限公司", "山东省") == "211200"
+    assert code("昌图生鲜超市", "山东省") is None
+    assert code("安徽省高唐食品有限公司", "山东省") == "340100"
+    assert code("吉林省相伯酒业有限公司", "山东省") == "220100" and code("吉林市某店") == "220200"
 
 
-def test_shops_without_a_place_name_fall_back_to_the_inspected_city(report, gazetteer):
-    shop, factory = "惠民生鲜超市", "惠民食品有限公司"
+@pytest.mark.parametrize(
+    ("issuer", "adcode"),
+    [
+        ("临沂市市场监管局", "371300"),
+        ("广东省中山市市场监督管理局", "442000"),
+        ("山东省市场监督管理局", "370100"),
+        ("吉林省市场监督管理局", "220100"),
+        ("国家市场监督管理总局", "110000"),
+    ],
+)
+def test_companies_without_a_place_belong_to_the_issuing_regulator(
+    notice, gazetteer, issuer, adcode
+):
+    names = ["美团小七生活超市", "小七食品有限公司"]
+    findings = [NamedFinding(company=name, food=None, problem=None) for name in names]
+    notice = notice.model_copy(update={"issuer": issuer, "findings": findings})
+    listed = {c.name: c.adcode for c in companies([], [notice], [], gazetteer)}
+    assert listed == dict.fromkeys(names, adcode)
+
+
+def test_companies_without_a_place_or_regulator_fall_back_to_the_event_city(report, gazetteer):
+    shop, factory = "小七生鲜超市", "小七食品有限公司"
     report.subjects = [shop, f"{shop}（个体工商户）", factory]
     listed = {c.name: c.adcode for c in companies([activate(report)], [], [], gazetteer)}
-    assert listed == {shop: report.origin_location.adcode, factory: None}
+    assert listed == dict.fromkeys([shop, factory], report.origin_location.adcode)
+
+
+def test_companies_are_left_out_when_even_the_regulator_has_no_city(notice, gazetteer):
+    notice = notice.model_copy(update={"issuer": "市场监督管理局"})
+    assert {c.name for c in companies([], [notice], [], gazetteer)} == {FACTORY, SHOP}
+    notice.findings = [NamedFinding(company="小七生鲜超市", food=None, problem=None)]
+    assert companies([], [notice], [], gazetteer) == []
 
 
 def test_searched_address_places_a_company_whose_name_has_no_city(report, gazetteer, now):
