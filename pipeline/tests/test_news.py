@@ -1,5 +1,6 @@
 import gzip
 import json
+import re
 from datetime import date, timedelta
 
 import httpx
@@ -33,6 +34,25 @@ def extract_one(alert, article, refs, now):
     incidents = parse_result(alert.model_dump_json(), article, now.date(), refs[0], {})
     assert len(incidents) <= 1
     return next(iter(incidents), None)
+
+
+def test_rss_queries_cover_official_notice_titles():
+    rules = Rules.model_validate(yaml.safe_load((ROOT / "data_ref/rss_queries.yaml").read_bytes()))
+    manifest = json.loads((ROOT / "data_ref/real_inspections/manifest.json").read_bytes())
+    titles = {notice["title"] for notice in manifest["notices"]}
+    queries = [
+        [re.findall(r'"([^"]+)"', group) for group in re.findall(r"\(([^)]+)\)", query)]
+        for query in rules.queries.values()
+    ]
+    missed = {
+        title
+        for title in titles
+        if not any(
+            groups and all(any(term in title for term in group) for group in groups)
+            for groups in queries
+        )
+    }
+    assert len(missed) <= 0.1 * len(titles), missed
 
 
 def test_url_title_dedup(now):
