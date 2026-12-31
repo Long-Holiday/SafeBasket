@@ -18,7 +18,7 @@ from safebasket.contracts.reference import STORAGES, City, Parameters, Storage
 from .calibration import fit_calibration
 from .empirical_bayes import fit_empirical_bayes
 from .graph_diffusion import Network
-from .hazard import as_of_events, prepare_terms, raw_hazards_for_records, storage_raw_probs
+from .hazard import prepare_terms, raw_hazards_for_records, storage_raw_probs
 from .impulse_curve import (
     Vector,
 )
@@ -137,16 +137,13 @@ def rolling_origin_evaluate(
         ]
         if not train_insp or not test_insp:
             continue
-        train_events = as_of_events(events, cutoff)
         cal = fit_calibration(
-            train_events,
+            events,
             train_insp,
             cities,
             freight,
             params,
-            logistics=[
-                r for r in logistics or [] if r.observed_date is None or r.observed_date <= cutoff
-            ],
+            logistics=logistics,
             fitted_at=cutoff,
             data_source_note="rolling_origin_fold",
         )
@@ -170,9 +167,8 @@ def rolling_origin_evaluate(
         p_eb = predict_inspections(
             test_insp, events, cities, freight, params, raw_eb_cal, use_events=False
         )
-        p_phys = predict_uncalibrated_physics(
-            test_insp, train_insp, events, cities, freight, params
-        )
+        causal = freight.model_copy(update={"kernels": cal.kernels})
+        p_phys = predict_uncalibrated_physics(test_insp, train_insp, events, cities, causal, params)
         p_cal = predict_inspections(
             test_insp, events, cities, freight, params, cal, use_events=True
         )

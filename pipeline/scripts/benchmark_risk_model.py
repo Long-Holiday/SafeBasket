@@ -19,6 +19,7 @@ from safebasket.contracts.calibration import (
 )
 from safebasket.contracts.event import ActiveEvent, Alert, Food, Incident, Report, Source
 from safebasket.contracts.freight import FlowKernels, Freight
+from safebasket.contracts.output import TODAY
 from safebasket.contracts.reference import STORAGES, City, Parameters, Storage
 from safebasket.model.backtest import (
     predict_inspections,
@@ -27,18 +28,23 @@ from safebasket.model.backtest import (
 )
 from safebasket.model.calibration import fit_calibration
 from safebasket.model.empirical_bayes import fit_empirical_bayes
+from safebasket.model.evidence import as_of_events
+from safebasket.model.flow_backtest import (
+    named_destination_auc,
+    provenance_scores,
+    replay_destinations,
+)
 from safebasket.model.flow_kernel import (
     fit_kernels,
-    mean_log_share,
-    observed_batches,
     source_shares,
 )
 from safebasket.model.freight import FreightCosts
 from safebasket.model.graph_diffusion import Network
-from safebasket.model.hazard import as_of_events, prepare_terms, raw_hazards_for_records
-from safebasket.model.impulse_curve import impulse
+from safebasket.model.hazard import prepare_terms, raw_hazards_for_records
+from safebasket.model.impulse_curve import event_signal, impulse
 from safebasket.model.metrics import evaluate_predictions
 from safebasket.model.screening import screening_scores
+from safebasket.publish.emitter import band
 from safebasket.reference import ROOT, reference
 from safebasket.state.deduplicator import activate
 
@@ -101,59 +107,51 @@ def load_real_dataset(
     return events, inspections, logistics, manifest
 
 
-def provenance_scores(
-    logistics: list[LogisticsFlowRecord], cities: dict[str, City], costs: FreightCosts
-) -> dict[str, dict[str, float]]:
-    codes = costs.codes
-    provinces = np.array([code[:2] for code in codes])
-    observed = observed_batches(logistics, codes)
-    reports: dict[str, dict[str, float]] = {}
-    for province in sorted({r.target_adcode[:2] for r in logistics}):
-        held_out = provinces == province
-        kernels = fit_kernels(
-            [r for r in logistics if r.target_adcode[:2] != province], cities, costs
-        )
-        scores = {"batches": 0.0, "uniform": 0.0, "kernel": 0.0}
-        for storage, batches in observed.items():
-            seen = batches * held_out
-            if not seen.any():
-                continue
-            shares = source_shares(kernels[storage], costs.haul(storage).cost, codes)
-            total = float(seen.sum())
-            scores["batches"] += total
-            scores["uniform"] -= total * math.log(len(codes) - 1)
-            scores["kernel"] += total * mean_log_share(seen, shares)
-        reports[province] = {
-            "batches": scores["batches"],
-            **{k: round(scores[k] / scores["batches"], 4) for k in ("uniform", "kernel")},
+def score_sensitivity(events: list[ActiveEvent], network: Network) -> dict[str, Any]:
+    def profile(case: ActiveEvent, storage: Storage) -> tuple[int, int]:
+        local = network.spread(case, storage)[case.origin_location.adcode]
+        center = case.incident_date + timedelta(days=TODAY)
+        curve = event_signal(case, storage, [local], network.params, center).values[0]
+        return round(100.0 * float(curve.max())), round(100.0 * float(curve[7]))
+
+    visible = as_of_events(events, date.max)
+    comparisons: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    for event in visible:
+        origin = event.origin_location.adcode
+        if (
+            origin not in network.index
+            or event.confirmed_no_distribution
+            or event.distribution_plan
+        ):
+            continue
+        first = min(s.published_at for s in event.media_sources)
+        reprints = [
+            Source(media=f"模拟转载{i}", url=f"https://example.invalid/{i}", published_at=first)
+            for i in range(20)
+        ]
+        amplified = event.model_copy(update={"media_sources": [*event.media_sources, *reprints]})
+        for storage in sorted(event.storages):
+            peak, day_7 = profile(event, storage)
+            comparisons["extra_20_outlets_peak"].append((peak, profile(amplified, storage)[0]))
+            if event.involved_volume_kg is not None:
+                masked = event.model_copy(
+                    update={"involved_volume_kg": None, "volume_tier": "small_under_100kg"}
+                )
+                comparisons["withheld_quantity_peak"].append((peak, profile(masked, storage)[0]))
+            if event.is_seized_or_recalled:
+                untreated = event.model_copy(update={"is_seized_or_recalled": False})
+                comparisons["without_control_day_7"].append((day_7, profile(untreated, storage)[1]))
+
+    result: dict[str, Any] = {"event_records": len(events), "unique_events": len(visible)}
+    for scenario, pairs in comparisons.items():
+        changes = [abs(b - a) for a, b in pairs]
+        result[scenario] = {
+            "cases": len(pairs),
+            "mean_absolute_points": round(float(np.mean(changes)), 3),
+            "max_absolute_points": max(changes),
+            "band_changes": sum(band(a) != band(b) for a, b in pairs),
         }
-    return reports
-
-
-def named_destination_auc(
-    events: list[ActiveEvent], freight: Freight, costs: FreightCosts
-) -> dict[str, float]:
-    codes, index = costs.codes, {code: i for i, code in enumerate(costs.codes)}
-    ranks: list[float] = []
-    logs: list[float] = []
-    shares = {s: source_shares(freight.kernels[s], costs.haul(s).cost, codes) for s in STORAGES}
-    for event in events:
-        origin = index[event.origin_location.adcode]
-        for destination in event.explicit_destinations:
-            target = index.get(destination.adcode, origin)
-            if target == origin:
-                continue
-            for storage in event.storages:
-                column = np.delete(shares[storage][:, target], target)
-                hit = shares[storage][origin, target]
-                below = float((column < hit).sum() + 0.5 * ((column == hit).sum() - 1))
-                ranks.append(below / (len(column) - 1))
-                logs.append(math.log(max(hit, 1e-6)))
-    return {
-        "pairs": len(ranks),
-        "source_auc": round(float(np.mean(ranks)), 4),
-        "mean_log_share": round(float(np.mean(logs)), 4),
-    }
+    return result
 
 
 def _record_hazards(
@@ -233,17 +231,13 @@ def _evaluate_real_cv(
         test_insp = [r for r in valid_insp if r.inspection_date in test_dates]
         if not train_insp or not test_insp:
             continue
-        train_events = as_of_events(events, cutoff)
-        fold_logistics = [
-            r for r in logistics if r.observed_date is None or r.observed_date <= cutoff
-        ]
         cal = fit_calibration(
-            train_events,
+            events,
             train_insp,
             cities,
             freight,
             params,
-            logistics=fold_logistics or None,
+            logistics=logistics,
             fitted_at=cutoff,
             data_source_note="real_cv",
         )
@@ -300,7 +294,7 @@ def _evaluate_real_cv(
                 },
                 "train_cutoff": cutoff.isoformat(),
                 "test_date_range": [min(test_dates).isoformat(), max(test_dates).isoformat()],
-                "train_events": len(train_events),
+                "train_events": len(as_of_events(events, cutoff)),
                 "train_samples": sum(r.sample_count for r in train_insp),
                 "test_records": len(test_insp),
                 "test_samples": sum(r.sample_count for r in test_insp),
@@ -397,18 +391,35 @@ def run_real_benchmark(dataset_dir: Path, folds: int = 4) -> dict[str, Any]:
     cities, freight, params = reference(ROOT / "data_ref")
     events, inspections, logistics, manifest = load_real_dataset(dataset_dir)
     costs = FreightCosts(freight.matrix, params)
-    provenance = provenance_scores(logistics, cities, costs)
+    kernels = fit_kernels(logistics, cities, costs)
+    shares = {s: source_shares(kernels[s], costs.haul(s).cost, costs.codes) for s in STORAGES}
+    provenance = provenance_scores(logistics, cities, costs, shares)
+    network = Network(cities, freight, params, kernels)
+    unique = as_of_events(events, date.max)
     cv_report = _evaluate_real_cv(
         events, inspections, logistics, cities, freight, params, folds=folds
     )
+
+    def province_mean(metric: str) -> float:
+        return round(float(np.mean([p[metric] for p in provenance.values()])), 4)
+
     return {
-        "note": "REAL OFFICIAL 2026 CHINESE AMR INSPECTION BENCHMARK (disjoint event & inspection sources)",
+        "note": "Flow and inspection diagnostics only. The public risk index has no ground truth labels.",
         "dataset_summary": {k: v for k, v in manifest.items() if k != "notices"},
         "held_out_province_log_share": provenance,
-        "mean_held_out_log_share": round(
-            float(np.mean([scores["kernel"] for scores in provenance.values()])), 4
+        "mean_held_out_log_share": province_mean("kernel"),
+        "mean_held_out_flow_overlap": province_mean("flow_overlap"),
+        "mean_source_shift": province_mean("mean_source_shift"),
+        "monotone_lightgbm_residual": {
+            "mean_held_out_log_share": province_mean("tree"),
+            "mean_held_out_flow_overlap": province_mean("tree_flow_overlap"),
+            "mean_source_shift": province_mean("tree_mean_source_shift"),
+        },
+        "named_event_destinations": named_destination_auc(unique, network, shares),
+        "destinations_before_publication": replay_destinations(
+            unique, logistics, cities, freight, params
         ),
-        "named_event_destinations": named_destination_auc(events, freight, costs),
+        "local_score_stress_tests": score_sensitivity(events, network),
         **cv_report,
     }
 
@@ -577,7 +588,12 @@ def _run_synthetic_benchmark(folds: int) -> dict[str, Any]:
         "note": "SYNTHETIC GROUND-TRUTH RECOVERY BENCHMARK (not official SAMR inspection data)",
         "kernel_recovery": {
             name: {"true": getattr(truth, name), "fitted": getattr(fitted, name)}
-            for name in ("cost_elasticity", "home_bias", "transit_scale")
+            for name in (
+                "cost_elasticity",
+                "home_bias",
+                "cross_province_elasticity",
+                "transit_scale",
+            )
         },
         "rolling_origin_cv": {k: v.model_dump() for k, v in metrics.items()},
         "harbin_simulation": _simulation_footprint(cities, freight, params),

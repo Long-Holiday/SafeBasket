@@ -33,6 +33,7 @@ class FreightMatrix(Contract):
 class FlowKernel(Contract):
     cost_elasticity: Annotated[float, Field(gt=0, le=6)]
     home_bias: NonNegativeFloat
+    cross_province_elasticity: float = Field(default=0.0, ge=0, le=6)
     transit_scale: Annotated[float, Field(ge=0.25, le=4)] = 1.0
     log_supply: dict[Adcode, float]
 

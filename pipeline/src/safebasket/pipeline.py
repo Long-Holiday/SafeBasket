@@ -35,6 +35,7 @@ from .ingest.deepseek_fetch import DeepSeekFetch
 from .ingest.google import Google, spans
 from .ingest.literature import Literature
 from .ingest.news import Reader, collect
+from .model.evidence import as_of_events
 from .model.risk_fusion import Forecast
 from .publish.emitter import emit
 from .recording import Recorder, Replay
@@ -366,11 +367,12 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
         today,
         forecast.significant_today,
     )
+    visible = as_of_events(state.events, today)
     meta = MetaPayload(
         data_version=now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ"),
         updated_at_cst=now.astimezone(CST).strftime("%Y-%m-%d %H:%M"),
         anchor_date=today,
-        active_event_count=len(state.events),
+        active_event_count=len(visible),
         pipeline_status=status,
         degraded_notice=NOTICES[status],
         calibration_status="calibrated" if calibration else "uncalibrated",
@@ -386,7 +388,7 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
         ) as snapshot,
     ):
         latest = state.tips[-1] if state.tips else None
-        emit(Path(tmp), meta, set(cities), state.events, forecast.compute(state.events), latest)
+        emit(Path(tmp), meta, set(cities), visible, forecast.compute(visible), latest)
         FileStore(Path(snapshot)).save(state)
         if not args.dry_run:
             install(Path(tmp), out)

@@ -12,14 +12,13 @@ from safebasket.contracts.calibration import InspectionRecord
 from safebasket.contracts.reference import Storage
 from safebasket.model.backtest import predict_inspections
 from safebasket.model.calibration import fit_calibration
-from safebasket.model.hazard import as_of_events
 from safebasket.model.screening import screening_scores
 from safebasket.reference import ROOT, reference
 
 
 def rank_inspections(dataset_dir: Path, day: date) -> dict[str, Any]:
     cities, freight, params = reference(ROOT / "data_ref")
-    events, inspections, _, _ = load_real_dataset(dataset_dir)
+    events, inspections, logistics, _ = load_real_dataset(dataset_dir)
     train = [r for r in inspections if r.inspection_date < day and r.adcode in cities]
     if not train:
         raise ValueError("Need historical inspections before the ranking date")
@@ -34,7 +33,7 @@ def rank_inspections(dataset_dir: Path, day: date) -> dict[str, Any]:
         for code, storage in sorted(totals)
     ]
     fitted = fit_calibration(
-        as_of_events(events, cutoff), train, cities, freight, params, fitted_at=cutoff
+        events, train, cities, freight, params, logistics=logistics, fitted_at=cutoff
     )
     baseline = predict_inspections(
         candidates, events, cities, freight, params, fitted, use_events=True

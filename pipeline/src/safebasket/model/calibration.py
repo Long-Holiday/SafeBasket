@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from datetime import date
 
 import numpy as np
@@ -387,8 +388,9 @@ def _fit_single_storage(
     base_fit: StorageCalibration,
     events: list[ActiveEvent],
     network: Network,
-    params: Parameters,
+    network_at: Callable[[date], Network],
 ) -> StorageCalibration:
+    params = network.params
     ref_date = max(r.inspection_date for r in recs)
     half_life = select_recency_half_life(recs, base_fit)
     weights = recency_weights(recs, ref_date, half_life)
@@ -431,26 +433,32 @@ def _fit_single_storage(
                 ]
                 tr_idx = [i for i, r in enumerate(recs) if r.inspection_date < block[0]]
                 tr_recs = [recs[i] for i in tr_idx]
-                tr_terms = [terms_by_rec[i] for i in tr_idx]
                 tr_last = max(r.inspection_date for r in tr_recs)
                 tr_half_life = select_recency_half_life(tr_recs, base_fit)
                 tr_weights = recency_weights(tr_recs, tr_last, tr_half_life)
                 tr_base = fit_weighted_eb(tr_recs, tr_weights, base_fit)
                 val_recs = [recs[i] for i in val_idx]
+                fold_network = network_at(tr_last)
+                if fold_network is network:
+                    fold_terms = [terms_by_rec[i] for i in tr_idx + val_idx]
+                else:
+                    fold_terms = prepare_terms(
+                        tr_recs + val_recs, storage, events, fold_network, params
+                    )
                 tr_eb, tr_hs, tr_hp, tr_mw, tr_shelf, tr_seizure, tr_s1, tr_c1, _ = _em_fit_storage(
                     tr_recs,
                     samples[tr_idx],
                     fails[tr_idx],
                     tr_weights,
                     tr_base,
-                    tr_terms,
+                    fold_terms[: len(tr_recs)],
                     {},
                     prior_media,
                     iterations=3,
                     fit_seasonal=(tr_last - unique_dates[0]).days >= 240
                     and float(fails[tr_idx].sum()) >= 30,
                 )
-                val_psi = psi_for_records([terms_by_rec[i] for i in val_idx], tr_shelf, tr_seizure)
+                val_psi = psi_for_records(fold_terms[len(tr_recs) :], tr_shelf, tr_seizure)
                 val_base = np.array(
                     [lookup_baseline(r.adcode, tr_eb).mean for r in val_recs], dtype=np.float64
                 )
@@ -540,13 +548,15 @@ def fit_calibration(
     fitted_at: date | None = None,
     data_source_note: str = "Empirical calibration",
 ) -> CalibrationArtifact:
+    if fitted_at is not None:
+        inspections = [r for r in inspections if r.inspection_date <= fitted_at]
     if not inspections:
         raise ValueError("Cannot calibrate without inspection records")
     fit_date = fitted_at or max(r.inspection_date for r in inspections)
 
     kernels = (
-        fit_kernels(logistics, cities, FreightCosts(freight.matrix, params))
-        if logistics
+        fit_kernels(logistics, cities, FreightCosts(freight.matrix, params), as_of=fit_date)
+        if logistics is not None
         else freight.kernels
     )
     eb = fit_empirical_bayes(inspections, cities)
@@ -562,12 +572,20 @@ def fit_calibration(
         )
     network = Network(cities, freight, params, kernels)
 
+    def network_at(cutoff: date) -> Network:
+        if not logistics or all(
+            r.observed_date is None or r.observed_date <= cutoff for r in logistics
+        ):
+            return network
+        earlier = fit_kernels(logistics, cities, network.costs, as_of=cutoff)
+        return Network(cities, freight, params, earlier)
+
     final_fits: dict[Storage, StorageCalibration] = {}
     for storage in STORAGES:
         base_fit = prelim_fits[storage]
         recs = [r for r in inspections if r.storage == storage and r.adcode in cities]
         final_fits[storage] = (
-            _fit_single_storage(recs, storage, base_fit, events, network, params)
+            _fit_single_storage(recs, storage, base_fit, events, network, network_at)
             if recs
             else base_fit
         )

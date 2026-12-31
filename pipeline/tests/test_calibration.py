@@ -95,6 +95,45 @@ def test_zero_calibration_coefficient_does_not_hide_reported_exposure(report, re
     assert cautious.calibrated_fail_prob == physical.calibrated_fail_prob
 
 
+def test_future_flows_and_prefitted_kernels_cannot_leak_into_cold_start(report, refs, now):
+    cities, freight, params = refs
+    day = now.date()
+    cutoff = day - timedelta(days=1)
+    train = InspectionRecord(
+        inspection_date=cutoff, adcode="220100", storage="frozen", sample_count=100, fail_count=1
+    )
+    test = train.model_copy(update={"inspection_date": day, "fail_count": 50})
+    future = LogisticsFlowRecord(
+        origin_adcode="230100",
+        target_adcode="220100",
+        storage="frozen",
+        volume_tons=10000,
+        mean_transit_days=40.0,
+        observed_date=day,
+    )
+    fitted = fit_calibration([], [train, test], *refs, logistics=[future], fitted_at=cutoff)
+    assert (
+        fitted.storages["frozen"].national_rate == fit_empirical_bayes([train], cities)["frozen"][0]
+    )
+    prior = fitted.kernels["frozen"]
+    assert prior.transit_scale == 1.0 and prior.cross_province_elasticity == 0.0
+    assert prior.cost_elasticity == prior.home_bias == 1.0
+    empty = fit_calibration([], [train], *refs, logistics=[], fitted_at=cutoff)
+    assert empty.kernels == fitted.kernels
+    observed = future.model_copy(update={"observed_date": cutoff, "origin_adcode": "210100"})
+    costs = FreightCosts(freight.matrix, params)
+    assert fit_kernels([observed, future], cities, costs, as_of=cutoff) == fit_kernels(
+        [observed], cities, costs
+    )
+
+    event = activate(report.model_copy(update={"explicit_destinations": []}))
+    different = freight.model_copy(deep=True)
+    different.kernels["frozen"].log_supply["230100"] = 30.0
+    assert rolling_origin_evaluate(
+        [event], [train, test], *refs, [future]
+    ) == rolling_origin_evaluate([event], [train, test], cities, different, params, [future])
+
+
 def test_proxy_fits_change_inspection_probability_not_public_index(report, refs, now):
     event = activate(report)
     day = now.date() + timedelta(days=7)

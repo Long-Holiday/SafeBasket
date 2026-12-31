@@ -114,6 +114,86 @@ def test_noisy_or_numerical_stability_and_attribution():
     assert percentages(np.array([1 / 3] * 3)) == [34, 33, 33]
 
 
+def test_shared_inference_cannot_multiply_weak_signals_as_independent_confirmations(refs):
+    exponent = refs[2].diffusion_exponent
+    inferred = np.array([[0.0, 1e-24, 0.05, 0.3]] * 16)
+    confirmed = np.array([[0.0, 0.0, 0.0, 0.4]])
+    values = np.vstack([inferred, confirmed])
+    mask = [True] * len(inferred) + [False]
+    score, shares = fuse(values, inferred=mask, diffusion_exponent=exponent)
+    independent, _ = fuse(values)
+    expected = 100 * (1 - (1 - 0.3) ** (16**exponent) * (1 - 0.4))
+    assert score[-1] == pytest.approx(expected)
+    assert score[0] == 0 and 0 < score[1] < independent[1]
+    assert score[2] < 30 < independent[2]
+    assert (score >= 100 * values.max(axis=0)).all() and (score <= independent).all()
+    np.testing.assert_allclose(shares.sum(axis=0), [0, 1, 1, 1])
+    assert shares[-1, -1] == pytest.approx(math.log(0.6) / math.log1p(-expected / 100))
+    reversed_score, reversed_shares = fuse(
+        values[::-1], inferred=mask[::-1], diffusion_exponent=exponent
+    )
+    np.testing.assert_allclose(reversed_score, score)
+    np.testing.assert_allclose(reversed_shares[::-1], shares)
+
+
+def test_forecast_discounts_only_inferred_routes_and_attributes_distinct_batches(report, refs, now):
+    batches = [activate(report.model_copy(update={"batch_id": batch})) for batch in ("A", "B")]
+    forecast = Forecast(*refs, now.date())
+    curves = {
+        city.adcode: series["冻猪肉"]
+        for city, series, _ in forecast.compute(batches)
+        if "冻猪肉" in series
+    }
+    relations = set()
+    for code, storage, impact in forecast.impacts(batches[0]):
+        if storage != "frozen" or impact.values[TODAY] < 0.05:
+            continue
+        relation = impact.propagation.relation
+        relations.add(relation)
+        inferred = relation == "inferred"
+        power = 2 ** refs[2].diffusion_exponent if inferred else 2
+        expected = 100 * (1 - (1 - impact.values[TODAY]) ** power)
+        assert curves[code].today_score == round(expected)
+        reasons = curves[code].point_explanations[TODAY]
+        assert {r.event_id: r.share_pct for r in reasons} == {e.event_id: 50 for e in batches}
+        assert all(("合并折减" in r.reason) == inferred for r in reasons)
+    assert relations == {"inferred", "local", "explicit_destination"}
+
+
+def test_repeated_event_updates_are_visible_once_and_only_after_publication(report, refs, now):
+    day = now.date()
+    original = activate(report.model_copy(update={"explicit_destinations": []}))
+    later = day + timedelta(days=2)
+    update = original.model_copy(
+        update={
+            "media_sources": [
+                Source(media="日报", url="https://example.org/late", published_at=later)
+            ],
+            "explicit_destinations": [refs[0]["140100"].location()],
+        }
+    )
+    events = [original, original, update]
+    assert not list(Forecast(*refs, day).impacts(update))
+    assert as_of_events(events, day) == [original]
+    merged = activate(update, original)
+    assert as_of_events(events, later) == [merged]
+    for when, observed in [(day, original), (later, merged)]:
+        forecast = Forecast(*refs, when)
+        assert list(forecast.compute(events)) == list(forecast.compute([observed]))
+
+    records = [
+        InspectionRecord(
+            inspection_date=d, adcode="140100", storage="frozen", sample_count=5, fail_count=0
+        )
+        for d in (day, later)
+    ]
+    net = Network(*refs)
+    early, late = prepare_terms(records, "frozen", events, net, refs[2])
+    assert early == prepare_terms(records[:1], "frozen", [original], net, refs[2])[0]
+    assert late == prepare_terms(records[1:], "frozen", [merged], net, refs[2])[0]
+    assert len(late) == 1 and late[0].weight >= refs[2].supply_levels["L3"].explicit_floor
+
+
 def test_ttl_retains_only_significant_tail(report, refs):
     today = report.incident_date + timedelta(days=61)
     forecast = Forecast(*refs, today)
@@ -271,6 +351,15 @@ def test_media_coverage_scale_monotonic_and_resists_single_source_spam(report, r
         return float(impulse(activate(rep), "frozen", local, params, now.date())[0].max())
 
     assert peak(single_self) < peak(spam_self) < peak(distinct_plain) < peak(sustained_central)
+
+    certain = activate(report.model_copy(update={"confidence": 1.0, "media_sources": single_self}))
+    upper = event_strength(certain, "frozen", params)
+    syndicated = certain.model_copy(update={"media_sources": sustained_central * 10})
+    assert event_strength(syndicated, "frozen", params) == upper
+    for confidence in (0.0, 0.1, 0.9, 0.999999):
+        event = syndicated.model_copy(update={"confidence": confidence})
+        assert event_strength(event, "frozen", params) <= upper
+    assert event_strength(syndicated.model_copy(update={"confidence": 0.0}), "frozen", params) == 0
 
 
 def test_severe_massive_l3_pork_reaches_high_risk_and_radiates(refs):

@@ -1,5 +1,6 @@
 import json
 import math
+from datetime import timedelta
 from itertools import permutations
 from pathlib import Path
 
@@ -8,8 +9,9 @@ import pytest
 
 from safebasket.contracts.calibration import LogisticsFlowRecord
 from safebasket.contracts.event import ActiveEvent
-from safebasket.contracts.freight import FreightMatrix
+from safebasket.contracts.freight import FlowKernel, FreightMatrix
 from safebasket.contracts.reference import STORAGES
+from safebasket.model.flow_backtest import replay_destinations
 from safebasket.model.flow_kernel import (
     fit_kernels,
     mean_log_share,
@@ -73,6 +75,24 @@ def test_short_lived_food_never_waits_for_a_freight_train(refs):
     for storage in ("chilled", "perishable", "live"):
         np.testing.assert_allclose(costs.haul(storage).days * 24, costs.road_hours)
     assert (costs.haul("ambient").days * 24 > costs.road_hours).any()
+
+
+def test_border_cost_penalty_is_monotone_and_legacy_kernels_keep_their_odds():
+    codes = ("110000", "120000", "130100", "130200")
+    cost = np.array(
+        [[0, 200, 100, 100], [200, 0, 200, 200], [100, 200, 0, 100], [100, 200, 100, 0]],
+        dtype=float,
+    )
+    legacy = FlowKernel.model_validate(
+        {"cost_elasticity": 1.0, "home_bias": 0.0, "log_supply": dict.fromkeys(codes, 0.0)}
+    )
+    before = source_shares(legacy, cost, codes)
+    np.testing.assert_allclose(before[:, 3], [0.4, 0.2, 0.4, 0.0])
+    fitted = legacy.model_copy(update={"cross_province_elasticity": 1.0})
+    after = source_shares(fitted, cost, codes)
+    np.testing.assert_allclose(after[:, 3] / after[2, 3], [0.5, 1 / 6, 1.0, 0.0])
+    np.testing.assert_allclose(after.sum(axis=0), 1.0)
+    assert not np.diag(after).any()
 
 
 def test_shares_and_shipments_are_conserved(refs):
@@ -202,11 +222,36 @@ def test_kernel_predicts_sources_of_provinces_it_never_saw(refs, batches):
     assert min(gains) > 0.6 and np.mean(gains) > 1.0
 
 
+def test_destination_replay_hides_report_level_and_same_day_shipments(report, refs):
+    event = activate(report)
+    event.supply_chain_level = "L2"
+    event.foods = [event.foods[0]]
+    event.explicit_destinations = [refs[0]["140100"].location()]
+    first = event.media_sources[0].published_at
+    shipment = LogisticsFlowRecord(
+        origin_adcode="230100",
+        target_adcode="140100",
+        storage="frozen",
+        volume_tons=10_000,
+        observed_date=first,
+    )
+    hidden = replay_destinations([event], [shipment], *refs)
+    nationwide = event.model_copy(update={"supply_chain_level": "L4"})
+    assert hidden == replay_destinations([nationwide], [], *refs)
+    previous = shipment.model_copy(update={"observed_date": first - timedelta(days=1)})
+    earlier = replay_destinations([event], [previous], *refs)
+    assert hidden["unseen_province_pairs"] == 1 and earlier["unseen_province_pairs"] == 0
+    assert earlier["exposure_percentile"] != hidden["exposure_percentile"]
+
+
 def test_published_kernels_come_from_the_published_batches(refs, batches):
     cities, freight, params = refs
     fitted = fit_kernels(batches, cities, FreightCosts(freight.matrix, params))
     for storage, kernel in freight.kernels.items():
         assert fitted[storage].cost_elasticity == pytest.approx(kernel.cost_elasticity, abs=0.02)
+        assert fitted[storage].cross_province_elasticity == pytest.approx(
+            kernel.cross_province_elasticity, abs=0.02
+        )
         assert fitted[storage].home_bias == pytest.approx(kernel.home_bias, abs=0.02)
         for code, value in kernel.log_supply.items():
             assert fitted[storage].log_supply[code] == pytest.approx(value, abs=0.05)

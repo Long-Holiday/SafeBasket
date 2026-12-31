@@ -10,64 +10,20 @@ from safebasket.contracts.calibration import (
     InspectionRecord,
     SeasonalHarmonic,
 )
-from safebasket.contracts.event import ActiveEvent, resonance_scale
+from safebasket.contracts.event import ActiveEvent
 from safebasket.contracts.reference import Parameters, Storage
 
 from .distribution import ReleaseFlow, release_flows
-from .graph_diffusion import Network
+from .evidence import SOFT_CAP_CEILING, EventEvidence, event_evidence
+from .evidence import as_of_events as as_of_events
+from .graph_diffusion import Network, SpreadPath
 from .impulse_curve import (
-    SOFT_CAP_CEILING,
     Vector,
     effective_seizure_half_life,
-    event_base_strength,
-    media_log_signal,
     pre_exposure_window,
     renewal_psi_batch,
-    soft_cap,
 )
 from .risk_fusion import seasonal_factor
-
-
-def as_of_events(events: list[ActiveEvent], as_of: date) -> list[ActiveEvent]:
-    causal: list[ActiveEvent] = []
-    for event in events:
-        if event.incident_date > as_of:
-            continue
-        sources = [s for s in event.media_sources if s.published_at <= as_of]
-        if not sources:
-            continue
-        seized = event.is_seized_or_recalled
-        seizure_date = event.exposure_or_seizure_date
-        no_dist = event.confirmed_no_distribution
-        if seized and seizure_date is not None and seizure_date > as_of:
-            seized = False
-            seizure_date = None
-            no_dist = False
-        weighted, scale = resonance_scale(
-            sources, event.involved_volume_kg, event.volume_tier, event.supply_chain_level
-        )
-        causal.append(
-            event.model_copy(
-                update={
-                    "media_sources": sources,
-                    "distribution_plan": event.distribution_plan
-                    if event.distribution_plan
-                    and any(s.url == event.distribution_plan.source_url for s in sources)
-                    else None,
-                    "destination_control_sources": {
-                        code: url
-                        for code, url in event.destination_control_sources.items()
-                        if any(s.url == url for s in sources)
-                    },
-                    "weighted_score": weighted,
-                    "scale": scale,
-                    "is_seized_or_recalled": seized,
-                    "exposure_or_seizure_date": seizure_date,
-                    "confirmed_no_distribution": no_dist,
-                }
-            )
-        )
-    return causal
 
 
 @dataclass(frozen=True)
@@ -84,8 +40,7 @@ class EventTerm:
     seizure_elapsed: float | None
     seizure_floor: float
     seizure_half_life: float
-    vol_base_strength: float
-    media_signal: float
+    evidence: EventEvidence
     pre_exposure_days: float
     pre_exposure_gain: float
 
@@ -99,7 +54,7 @@ def prepare_terms(
 ) -> list[list[EventTerm]]:
     cfg = params.storages[storage]
     by_date: dict[date, list[ReleaseFlow]] = {}
-    spread_cache: dict[tuple[str, int], dict[str, tuple[float, float, float, float]]] = {}
+    spread_cache: dict[tuple[str, int], tuple[ActiveEvent, dict[str, SpreadPath]]] = {}
     unique_dates = sorted({r.inspection_date for r in records})
     for d in unique_dates:
         by_date[d] = [
@@ -115,21 +70,14 @@ def prepare_terms(
         for flow in by_date[rec.inspection_date]:
             event = flow.event
             key = event.event_id, flow.stage
-            if key not in spread_cache:
-                spread = network.spread_with_variance(event, storage)
-                spread_cache[key] = {
-                    code: (
-                        item.propagation.transfer_weight,
-                        item.propagation.estimated_transit_days,
-                        item.transit_variance,
-                        1.0 + item.propagation.redistribution_share,
-                    )
-                    for code, item in spread.items()
-                }
-            hit = spread_cache[key].get(rec.adcode)
+            cached = spread_cache.get(key)
+            if cached is None or cached[0] != event:
+                cached = event, network.spread_with_variance(event, storage)
+                spread_cache[key] = cached
+            hit = cached[1].get(rec.adcode)
             if hit is None:
                 continue
-            weight, dt, var_path, hops = hit
+            route = hit.propagation
             level = event.supply_chain_level
             w_pre = pre_exposure_window(event, storage, params)
             age = float((rec.inspection_date - event.release_start).days)
@@ -145,18 +93,17 @@ def prepare_terms(
                     release_days=event.distribution_plan.release.days
                     if event.distribution_plan
                     else 1,
-                    dt=dt,
-                    weight=weight * flow.fraction,
-                    var_path=var_path,
-                    hops=hops,
+                    dt=route.estimated_transit_days,
+                    weight=route.transfer_weight * flow.fraction,
+                    var_path=hit.transit_variance,
+                    hops=1.0 + route.redistribution_share,
                     dist_lag=params.supply_levels[level].dist_lag_days,
                     beta=cfg.weibull_shape_beta,
                     lam_base=cfg.weibull_scale_lambda_days,
                     seizure_elapsed=elapsed,
                     seizure_floor=cfg.seizure_residual_floor[level],
                     seizure_half_life=effective_seizure_half_life(event, storage, params),
-                    vol_base_strength=event_base_strength(event, storage, params),
-                    media_signal=media_log_signal(event.media_sources, params.media_coverage),
+                    evidence=event_evidence(event, storage, params),
                     pre_exposure_days=w_pre,
                     pre_exposure_gain=params.pre_exposure_gain,
                 )
@@ -165,7 +112,7 @@ def prepare_terms(
     return terms_by_rec
 
 
-type PsiRec = list[tuple[float, float, float]]
+type PsiRec = list[tuple[EventEvidence, float]]
 
 
 def psi_for_records(
@@ -209,7 +156,7 @@ def psi_for_records(
             psi = float(psis[pos])
             pos += 1
             if psi > 0.0:
-                rec_psi.append((t.vol_base_strength, t.media_signal, t.weight * psi))
+                rec_psi.append((t.evidence, t.weight * psi))
         result.append(rec_psi)
     return result
 
@@ -220,9 +167,8 @@ def hazards_from_psi(psi_by_rec: list[PsiRec], media_weight: float) -> Vector:
         if not items:
             continue
         h_sum = 0.0
-        for vol_base, media_sig, w_psi in items:
-            strength = soft_cap(vol_base * math.exp(media_weight * media_sig))
-            p_ev = min(SOFT_CAP_CEILING, max(0.0, strength * w_psi))
+        for evidence, w_psi in items:
+            p_ev = min(SOFT_CAP_CEILING, max(0.0, evidence.strength(media_weight) * w_psi))
             h_sum += -math.log1p(-p_ev)
         out[i] = h_sum
     return out

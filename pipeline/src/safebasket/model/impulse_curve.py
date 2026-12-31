@@ -1,6 +1,3 @@
-import math
-from collections import defaultdict
-from collections.abc import Iterable
 from datetime import date
 from typing import NamedTuple
 
@@ -8,9 +5,12 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.special import gammainc, gammaincinv
 
-from safebasket.contracts.event import ActiveEvent, Source, volume_scale
+from safebasket.contracts.event import ActiveEvent, volume_scale
 from safebasket.contracts.output import TODAY, Propagation
-from safebasket.contracts.reference import MediaCoverageParams, Parameters, Storage
+from safebasket.contracts.reference import Parameters, Storage
+
+from .evidence import event_evidence
+from .evidence import media_coverage_score as media_coverage_score
 
 type Vector = NDArray[np.float64]
 
@@ -23,43 +23,6 @@ _P_X, _P_W = np.polynomial.legendre.leggauss(6)
 _P_NODES = 0.5 * (_P_X + 1.0)
 _P_WEIGHTS = 0.5 * _P_W
 _OFFSETS = np.arange(-TODAY, TODAY + 1, dtype=np.float64)
-
-
-def media_coverage_score(media_sources: Iterable[Source], cfg: MediaCoverageParams) -> float:
-    unique = {s.key: s for s in media_sources}.values()
-    by_media: dict[str, tuple[float, int]] = defaultdict(lambda: (0.0, 0))
-    days: set[date] = set()
-    for s in unique:
-        _, count = by_media[s.media]
-        by_media[s.media] = (s.weight, count + 1)
-        days.add(s.published_at)
-    if not by_media:
-        return 0.0
-    base = sum(
-        weight * (1.0 + cfg.same_media_followup_weight * math.log1p(count - 1))
-        for weight, count in by_media.values()
-    )
-    span_mult = 1.0 + cfg.sustained_day_bonus * math.log1p(max(0, len(days) - 1))
-    return base * span_mult
-
-
-def media_log_signal(media_sources: Iterable[Source], cfg: MediaCoverageParams) -> float:
-    raw = math.log1p(media_coverage_score(media_sources, cfg)) - math.log1p(cfg.reference_score)
-    return min(cfg.max_log_ratio, max(cfg.min_log_ratio, raw))
-
-
-SOFT_CAP_CEILING = 0.96
-SOFT_CAP_POWER = 4.0
-
-
-def soft_cap(
-    value: float,
-    ceiling: float = SOFT_CAP_CEILING,
-    power: float = SOFT_CAP_POWER,
-) -> float:
-    if value <= 0.0:
-        return 0.0
-    return float(ceiling * value / ((ceiling**power + value**power) ** (1.0 / power)))
 
 
 def effective_seizure_half_life(
@@ -86,16 +49,6 @@ def pre_exposure_window(event: ActiveEvent, storage: Storage, params: Parameters
     return float(min(10.0, 0.75 * lam, base * vol_mult))
 
 
-def event_base_strength(event: ActiveEvent, storage: Storage, params: Parameters) -> float:
-    vs = volume_scale(event.involved_volume_kg, event.volume_tier, event.supply_chain_level)
-    return (
-        params.severity_base[event.hazard_severity]
-        * params.storages[storage].hazard_align_multiplier
-        * float(max(vs, vs**params.small_volume_exp))
-        * event.confidence
-    )
-
-
 def event_strength(
     event: ActiveEvent,
     storage: Storage,
@@ -105,8 +58,7 @@ def event_strength(
     elasticity = (
         params.media_coverage.prior_elasticity if media_elasticity is None else media_elasticity
     )
-    media_mult = math.exp(elasticity * media_log_signal(event.media_sources, params.media_coverage))
-    return soft_cap(event_base_strength(event, storage, params) * media_mult)
+    return event_evidence(event, storage, params).strength(elasticity)
 
 
 class MarketState(NamedTuple):
