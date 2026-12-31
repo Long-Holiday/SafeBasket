@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 import { verdict } from "@/features/today/verdict";
-import { type CityRisk, citySchema, eventsSchema, timelineSchema, TODAY } from "@/shared/contract/risk";
+import { boardSchema, type CityRisk, citySchema, eventsSchema, timelineSchema, TODAY } from "@/shared/contract/risk";
 import { BANDS, bandOf } from "@/shared/contract/wording";
 import { monthDay } from "@/shared/lib/date";
 
@@ -277,4 +277,26 @@ test("市监局通告标明是否计入指数并列出点名企业", async ({ pa
   await expect(notices.getByText("未写抽检日期，不计入风险指数")).toBeVisible();
   await notices.getByText("点名 2 家").click();
   await expect(notices.getByText(/模拟海味食品有限公司/)).toBeVisible();
+});
+
+test.describe("通告很多时", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("市监局通告版块高度不随通告条数增长", async ({ page, request }) => {
+    const board = boardSchema.parse(await (await request.get("/data/board.json")).json());
+    const heightWith = async (count: number) => {
+      const notices = Array.from({ length: count }, (_, index) =>
+        board.notices.map((notice) => ({
+          ...notice,
+          source: { ...notice.source, url: `${notice.source.url}?copy=${index}` },
+        })),
+      ).flat();
+      await page.route("**/data/board.json*", (route) => route.fulfill({ json: { ...board, notices } }));
+      await page.goto("/?city=140100");
+      const section = page.getByRole("region", { name: "官方市监局通告" });
+      await expect(section.getByRole("heading", { level: 3 })).toHaveCount(notices.length);
+      return section.evaluate((element) => element.getBoundingClientRect().height);
+    };
+    expect(await heightWith(20)).toBe(await heightWith(10));
+  });
 });
