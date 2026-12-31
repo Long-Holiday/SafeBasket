@@ -24,10 +24,8 @@ _PUBLICATION = re.compile(
     r"|[，,]?\s*[^，,。；\n]{0,35}?(?:发布(?:了)?(?:情况通报|通[报告]|《)|报道|记者获悉))"
 )
 _FOLLOWUP = re.compile(r"约谈|挂牌督办|新闻发布会|审查起诉|开庭|判决|宣判|召开.{0,10}会议")
-_NOTICE = re.compile(
-    r"(?:监管局|监管总局|监督管理局|监督管理总局|市监局)[^。！？\n]{0,40}(?:通告|通报|公告|公示|公布|抽检)"
-    r"|(?:抽检|抽样检验)[^。！？\n]{0,40}(?:通告|通报|公告|公布)"
-)
+REGULATOR = r"(?:市场(?:监督管理|监管)总?局|市监局)"
+_NOTICE = re.compile(REGULATOR + r"[^。！？\n]{0,40}(?:通告|通报|公告|公示|公布|发布|抽检)")
 _FAILURE = re.compile(r"不合格|不符合|超标|检出")
 _EXPOSURE = re.compile(r"曝光|暗访|揭露|卧底|揭秘")
 _CONTROL = re.compile(r"查封|查扣|查获|封存|扣押|没收|召回|下架|销毁|收缴|扣留")
@@ -145,13 +143,10 @@ def timeline(text: str, published: date) -> Timeline:
     return result
 
 
-def undated_notice(article: Article) -> date | None:
-    published = article.source.published_at
-    dates = timeline(article.evidence, published)
-    if dates.events or not (_NOTICE.search(article.evidence) and _FAILURE.search(article.evidence)):
-        return None
-    day = min(dates.publications, default=published)
-    return day if (published - day).days <= 14 else None
+def relays_official_notice(article: Article) -> bool:
+    text, published = article.evidence, article.source.published_at
+    issued = min(timeline(text, published).publications, default=published)
+    return bool(_NOTICE.search(text) and _FAILURE.search(text) and (published - issued).days <= 14)
 
 
 def enforcement_date(article: Article, incident: Incident, dates: Timeline) -> date | None:

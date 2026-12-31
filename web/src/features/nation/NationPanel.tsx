@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 import { client } from "@/shared/api/client";
-import { useResource } from "@/shared/api/useResource";
 import { ranking } from "@/shared/contract/curves";
 import {
   type NationalEvent,
@@ -8,16 +7,17 @@ import {
   TODAY,
 } from "@/shared/contract/risk";
 import { bandOf, originControl, reachNote } from "@/shared/contract/wording";
-import { cityOf, isCovered, nickname } from "@/shared/geo/cities";
-import { mapConfigured } from "@/shared/geo/tencent";
+import { cityOf, nickname } from "@/shared/geo/cities";
 import { monthDay } from "@/shared/lib/date";
+import { MapStage } from "@/shared/map/MapStage";
 import { BandBadge } from "@/shared/ui/BandBadge";
 import { CityRanking } from "@/shared/ui/CityRanking";
 import { EventFacts } from "@/shared/ui/EventFacts";
-import { ChinaMap } from "./ChinaMap";
+import { Loaded } from "@/shared/ui/Loaded";
+import { Segments } from "@/shared/ui/Segments";
 import { DayPlayer } from "./DayPlayer";
 import styles from "./NationPanel.module.css";
-import { mergeCurves, scoreOn, TONES } from "./spread";
+import { mergeCurves, RISK_SCALE, scoresOn } from "./spread";
 
 interface Props {
   home: string | null;
@@ -51,84 +51,57 @@ function EventDetail({ event, onPick }: { event: NationalEvent; onPick: (adcode:
 function Nation({ home, onCity, timeline, events }: Props & { timeline: Timeline; events: NationalEvent[] }) {
   const [food, setFood] = useState<string | null>(null);
   const [day, setDay] = useState(TODAY);
-  const [view, setView] = useState({ close: false });
   const [picked, setPicked] = useState<string | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
   const [eventId, setEventId] = useState<string | null>(null);
 
   const curves = useMemo(() => mergeCurves(timeline, food), [timeline, food]);
+  const values = useMemo(() => scoresOn(curves, day), [curves, day]);
   const leaders = useMemo(() => ranking(curves, day), [curves, day]);
   const event = events.find((item) => item.event_id === eventId) ?? null;
   const shownCode = hovered ?? picked ?? home;
   const shown = shownCode ? cityOf(shownCode) : null;
-  const shownScore = shown ? scoreOn(curves, shown.adcode, day) : 0;
-  const regionName = event
-    ? isCovered(event.origin_adcode)
-      ? nickname(event.origin_city)
-      : null
-    : home && cityOf(home).name;
+  const shownScore = shown ? (values.get(shown.adcode) ?? 0) : 0;
+  const active = hovered ?? picked;
+  const scene = useMemo(
+    () => ({
+      values,
+      scale: RISK_SCALE,
+      labelFrom: 2,
+      home,
+      active,
+      origin: event?.origin_adcode ?? null,
+      reach: event?.reach ?? [],
+    }),
+    [values, home, active, event],
+  );
 
   return (
-    <>
-      <div className={styles.filters}>
-        <div role="group" aria-label="食材筛选" className={styles.segments}>
-          {[null, ...Object.keys(timeline.scores)].map((item) => (
-            <button key={item} type="button" aria-pressed={food === item} onClick={() => setFood(item)}>
-              {item ?? "全部食材"}
-            </button>
-          ))}
-        </div>
-        {mapConfigured && regionName && (
-          <div role="group" aria-label="地图范围" className={styles.segments}>
-            <button type="button" aria-pressed={!view.close} onClick={() => setView({ close: false })}>
-              全国
-            </button>
-            <button type="button" aria-pressed={view.close} onClick={() => setView({ close: true })}>
-              {regionName}周边
-            </button>
-          </div>
-        )}
-      </div>
-
-      <div className={styles.stage}>
-        <div>
-          {mapConfigured ? (
-            <>
-              <ChinaMap
-                curves={curves}
-                day={day}
-                home={home}
-                active={hovered ?? picked}
-                view={view}
-                event={event}
-                onHover={setHovered}
-                onPick={(adcode) => {
-                  setHovered(null);
-                  setPicked(null);
-                  onCity(adcode);
-                }}
-              />
-              <p className={styles.source}>点击城市区块，查看当地的买菜建议和风险走势。</p>
-              <ul className={styles.legend} aria-label="图例">
-                {TONES.map((tone, index) => (
-                  <li key={tone.label} data-tone={index}>
-                    {tone.label}
-                  </li>
-                ))}
-                <li>港澳台及省直管县暂无数据</li>
-              </ul>
-              <p className={styles.source}>
-                底图：<a href="https://lbs.qq.com/" target="_blank" rel="noreferrer">腾讯位置服务</a>
-                {event && "。实线为报道点名，虚线为模型推算。"}
-              </p>
-            </>
-          ) : (
-            <p>未配置腾讯地图 Key，仍可按日期查看城市排行和事件。</p>
-          )}
-          <DayPlayer dates={timeline.dates} day={day} onDay={setDay} />
-        </div>
-
-        <aside className={styles.side}>
+      <MapStage
+        label="风险地图"
+        scene={scene}
+        hint="点击城市区块，查看当地的买菜建议和风险走势。"
+        uncovered="港澳台及省直管县暂无数据"
+        note={event && "。实线为报道点名，虚线为模型推算。"}
+        filters={
+          <Segments
+            label="食材筛选"
+            items={[null, ...Object.keys(timeline.scores)].map((item) => ({
+              value: item,
+              label: item ?? "全部食材",
+            }))}
+            value={food}
+            onPick={setFood}
+          />
+        }
+        below={<DayPlayer dates={timeline.dates} day={day} onDay={setDay} />}
+        onHover={setHovered}
+        onPick={(adcode) => {
+          setHovered(null);
+          setPicked(null);
+          onCity(adcode);
+        }}
+      >
           <div className={styles.callout}>
             {shown && (
               <p>
@@ -181,23 +154,14 @@ function Nation({ home, onCity, timeline, events }: Props & { timeline: Timeline
               )}
             </>
           )}
-        </aside>
-      </div>
-    </>
+      </MapStage>
   );
 }
 
 export default function NationPanel(props: Props) {
-  const [attempt, setAttempt] = useState(0);
-  const { data, failed } = useResource(`nation-${attempt}`, client.nation);
-  if (data) return <Nation {...props} {...data} />;
-  if (!failed) return <p className={styles.placeholder}>正在加载全国地图</p>;
   return (
-    <div className={styles.placeholder}>
-      <p>全国数据没加载出来，请检查网络。</p>
-      <button type="button" onClick={() => setAttempt(attempt + 1)}>
-        重新加载
-      </button>
-    </div>
+    <Loaded id="nation" what="全国地图" load={client.nation}>
+      {(data) => <Nation {...props} {...data} />}
+    </Loaded>
   );
 }

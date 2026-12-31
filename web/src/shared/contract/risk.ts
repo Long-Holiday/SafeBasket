@@ -156,7 +156,8 @@ export const boardSchema = z.object({
   notices: z.array(
     z.object({
       title: z.string(),
-      region: z.string(),
+      issuer: z.string(),
+      is_dated: z.boolean(),
       summary: z.string(),
       advice: z.string(),
       source,
@@ -172,8 +173,9 @@ export const boardSchema = z.object({
   companies: z.array(
     z.object({
       name: z.string(),
+      adcode: z.nullable(z.string()),
       mentions: z
-        .array(z.object({ title: z.string(), day, is_dated: z.boolean(), source }))
+        .array(z.object({ title: z.string(), is_dated: z.boolean(), source }))
         .check(z.minLength(1)),
       foods: z.array(z.string()),
       failures: z.array(

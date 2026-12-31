@@ -4,7 +4,7 @@ from typing import Annotated, Protocol
 
 from pydantic import AwareDatetime, Field, TypeAdapter
 
-from safebasket.contracts.board import CompanyProfile, UndatedNotice
+from safebasket.contracts.board import CompanyProfile, OfficialNotice
 from safebasket.contracts.event import CST, ActiveEvent, Article, Report
 from safebasket.contracts.output import Status
 from safebasket.contracts.reference import Contract
@@ -50,13 +50,13 @@ class Snapshot(Contract):
     meta: RunMeta = RunMeta()
     pending: list[Article] = []
     tips: list[HealthTip] = []
-    notices: list[UndatedNotice] = []
+    notices: list[OfficialNotice] = []
     profiles: list[CompanyProfile] = []
 
     def add_tip(self, tip: HealthTip) -> None:
         self.tips = [*self.tips, tip][-MAX_TIPS:]
 
-    def add_notice(self, notice: UndatedNotice) -> None:
+    def add_notice(self, notice: OfficialNotice) -> None:
         names = {finding.company for finding in notice.findings}
         for known in self.notices:
             shared = names & {finding.company for finding in known.findings}
@@ -109,7 +109,7 @@ class FileStore:
             meta=RunMeta.model_validate_json((self.path / "run_meta.json").read_bytes()),
             pending=optional("pending.json", Article),
             tips=optional("health_tips.json", HealthTip),
-            notices=optional("notices.json", UndatedNotice),
+            notices=optional("notices.json", OfficialNotice),
             profiles=optional("companies.json", CompanyProfile),
         )
 
@@ -126,7 +126,7 @@ class FileStore:
             TypeAdapter(list[HealthTip]).dump_json(snapshot.tips)
         )
         (self.path / "notices.json").write_bytes(
-            TypeAdapter(list[UndatedNotice]).dump_json(snapshot.notices)
+            TypeAdapter(list[OfficialNotice]).dump_json(snapshot.notices)
         )
         (self.path / "companies.json").write_bytes(
             TypeAdapter(list[CompanyProfile]).dump_json(snapshot.profiles)

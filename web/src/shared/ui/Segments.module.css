@@ -1,0 +1,17 @@
+.segments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.segments button {
+  padding: 0 1rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--round);
+  background: none;
+}
+.segments button[aria-pressed="true"] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--surface);
+  font-weight: 700;
+}

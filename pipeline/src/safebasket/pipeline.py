@@ -29,7 +29,7 @@ from .contracts.tip import HealthTip
 from .extract.answer import Answer
 from .extract.board import Search, profile_companies, review_notice
 from .extract.deepseek_client import DeepSeek, InvalidExtraction, Refused, Unavailable
-from .extract.evidence import confirmed_no_distribution, undated_notice
+from .extract.evidence import confirmed_no_distribution, relays_official_notice
 from .extract.health_tip import discover
 from .extract.prefilter import Rules, cluster, reviewable, usable
 from .ingest.bing import Bing
@@ -70,7 +70,7 @@ def process(
     enrich: Callable[[Article], Article],
     now: datetime,
     city_names: tuple[str, ...] = (),
-    undated: list[Article] | None = None,
+    bulletins: list[Article] | None = None,
 ) -> tuple[list[Report], Status]:
     reports: list[Report] = []
     status: Status = "healthy"
@@ -103,9 +103,9 @@ def process(
             readable = True
             if article.source.key in state.seen:
                 continue
+            if not notice and relays_official_notice(article):
+                notice = article
             if not reviewable(article, city_names):
-                if not notice and undated_notice(article):
-                    notice = article
                 continue
             try:
                 incidents = extractor.extract(article, today, known)
@@ -147,8 +147,8 @@ def process(
                 )
                 for incident in incidents
             )
-        elif notice and undated is not None:
-            undated.append(notice)
+        if notice and bulletins is not None:
+            bulletins.append(notice)
         for item in [*candidates, *group]:
             state.seen[item.source.key] = today + timedelta(days=60)
     return finish("degraded_ingest" if groups and not processed else status)
@@ -157,12 +157,12 @@ def process(
 def survey(
     state: Snapshot,
     reports: list[Report],
-    undated: list[Article],
+    bulletins: list[Article],
     answer: Answer,
     search: Search,
     today: date,
 ) -> None:
-    waiting = list(undated)
+    waiting = list(bulletins)
     try:
         while waiting:
             if notice := review_notice(answer, waiting[0]):
@@ -270,8 +270,8 @@ def gather(
             "RSS: %s articles, %s clusters, %s failed groups", len(articles), len(groups), failures
         )
         locations = tuple(name for city in cities.values() for name in (city.short, *city.counties))
-        undated: list[Article] = []
-        reports, status = process(groups, state, extractor, enrich, now, locations, undated)
+        bulletins: list[Article] = []
+        reports, status = process(groups, state, extractor, enrich, now, locations, bulletins)
         if record_dir:
             (record_dir / "reports.json").write_bytes(TypeAdapter(list[Report]).dump_json(reports))
         if status == "healthy" and (failures or reader.failures >= 5):
@@ -283,7 +283,7 @@ def gather(
                 state.add_tip(tip)
             if search:
                 survey(
-                    state, reports, undated, extractor.answer, search, now.astimezone(CST).date()
+                    state, reports, bulletins, extractor.answer, search, now.astimezone(CST).date()
                 )
             state.meta.tokens = extractor.tokens
             state.meta.estimated_cny = budget.spent
@@ -432,7 +432,7 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
         emit(
             Path(tmp),
             meta,
-            set(cities),
+            cities,
             visible,
             forecast.compute(visible),
             latest,

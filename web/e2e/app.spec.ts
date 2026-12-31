@@ -57,6 +57,8 @@ async function openWithMap(page: Page, adcode = "140100") {
   await page.getByRole("heading", { name: "全国正在发生什么" }).scrollIntoViewIfNeeded();
   const map = page.getByRole("region", { name: /风险地图/ });
   await expect(map).toHaveAttribute("aria-busy", "false");
+  await page.getByRole("heading", { name: "问题企业" }).scrollIntoViewIfNeeded();
+  await expect(page.getByRole("region", { name: /问题企业地图/ })).toHaveAttribute("aria-busy", "false");
   return map;
 }
 
@@ -110,15 +112,16 @@ test("点击城市区块在本地判定所属城市，只请求对应城市数�
     if (url.pathname.startsWith("/data/cities/")) cities.push(url.pathname);
   });
   const map = await openWithMap(page);
-  await page.getByRole("button", { name: "太原周边" }).click();
+  const range = page.getByRole("group", { name: "风险地图范围", exact: true });
+  await range.getByRole("button", { name: "太原周边" }).click();
   await expect(map).toHaveAttribute("data-view", "37.857014,112.549248");
-  await page.getByRole("button", { name: "全国", exact: true }).click();
+  await range.getByRole("button", { name: "全国", exact: true }).click();
   await expect(map).toHaveAttribute("data-view", "全国");
   await map.click();
   await expect(page).toHaveURL(/city=230100/);
   await expect(page.getByRole("slider", { name: /冻猪肉风险走势/ })).toHaveAttribute("aria-valuetext", reading(harbin, "冻猪肉"));
   expect(cities).toEqual(["/data/cities/140100.json", "/data/cities/230100.json"]);
-  expect(foreign).toEqual([styleUrl]);
+  expect(new Set(foreign)).toEqual(new Set([styleUrl]));
   expect(errors).toEqual([]);
 });
 
@@ -249,15 +252,29 @@ test("断网后仍能打开上次的城市并说明数据来自缓存", async ({
   await expect(trendOf(page, food)).toBeVisible();
 });
 
-test("可按企业或食品查名单，未写日期的通告说明不计入指数", async ({ page }) => {
-  await page.goto("/?city=140100");
-  const companies = page.getByRole("region", { name: "问题企业" });
+test("问题企业按城市标在地图上，可按食品查找，地点不明的单独列出", async ({ page }) => {
+  await openWithMap(page);
+  const companies = page.getByRole("region", { name: "问题企业", exact: true });
+  await companies.scrollIntoViewIfNeeded();
+  const map = companies.getByRole("region", { name: /问题企业地图/ });
+  await expect(map).toHaveAttribute("aria-busy", "false");
+  await map.click();
+  await expect(companies.getByRole("status")).toHaveText("哈尔滨：1 家");
+  await expect(companies.getByRole("heading", { level: 3 })).toHaveText(["模拟海味食品有限公司"]);
+  await companies.getByRole("button", { name: "返回全国" }).click();
+  await companies.getByRole("button", { name: "地点不明的 1 家" }).click();
+  await expect(companies.getByRole("heading", { level: 3 })).toHaveText(["模拟城区惠民生鲜超市"]);
+  await companies.getByRole("button", { name: "返回全国" }).click();
   await companies.getByRole("searchbox").fill("芒果");
   await expect(companies.getByRole("heading", { level: 3 })).toHaveText(["模拟城区惠民生鲜超市"]);
   await companies.getByRole("searchbox").fill("没有这家店");
-  await expect(companies.getByRole("status")).toHaveText("名单里没有找到，不代表检测合格");
-  const notices = page.getByRole("region", { name: "未写抽检日期的通告" });
-  await expect(notices.getByText(/不计入风险指数/)).toBeVisible();
+  await expect(companies.getByRole("status")).toContainText("不代表检测合格");
+});
+
+test("市监局通告标明是否计入指数并列出点名企业", async ({ page }) => {
+  await page.goto("/?city=140100");
+  const notices = page.getByRole("region", { name: "官方市监局通告" });
+  await expect(notices.getByText("未写抽检日期，不计入风险指数")).toBeVisible();
   await notices.getByText("点名 2 家").click();
   await expect(notices.getByText(/模拟海味食品有限公司/)).toBeVisible();
 });

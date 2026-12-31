@@ -1,19 +1,19 @@
-import type { Curves } from "@/shared/contract/curves";
 import type { NationalEvent } from "@/shared/contract/risk";
 import { CITIES } from "@/shared/geo/cities";
 import { BORDERS, type Line, REGIONS } from "@/shared/geo/regions";
-import { scoreOn, toneOf, TONES } from "./spread";
+import { type Scale, toneOf } from "./scale";
 
-export interface RiskView {
-  curves: Curves;
-  day: number;
+export interface Scene {
+  values: ReadonlyMap<string, number>;
+  scale: Scale;
+  labelFrom: number;
   home: string | null;
   active: string | null;
-  event: NationalEvent | null;
+  origin: string | null;
+  reach: Pick<NationalEvent["reach"][number], "adcode" | "relation">[];
 }
 
 const INK = "#10201a";
-const LABELLED_TONE = 2;
 
 const northing = (lat: number) => (Math.asinh(Math.tan((lat * Math.PI) / 180)) * 180) / Math.PI;
 
@@ -42,7 +42,7 @@ function placement(map: TMap.Map) {
   return new DOMMatrix([scaleX, 0, 0, scaleY, west.x - 73 * scaleX, west.y - northing(18) * scaleY]);
 }
 
-export function drawRisk(canvas: HTMLCanvasElement, map: TMap.Map, view: RiskView) {
+export function drawMap(canvas: HTMLCanvasElement, map: TMap.Map, scene: Scene) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   const { clientWidth: width, clientHeight: height } = canvas;
@@ -51,17 +51,17 @@ export function drawRisk(canvas: HTMLCanvasElement, map: TMap.Map, view: RiskVie
   const pixelHeight = Math.round(height * ratio);
   if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
   if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
-  const { curves, day, active, home, event } = view;
+  const { values, scale, labelFrom, active, home, origin: source, reach } = scene;
   const palette = getComputedStyle(canvas);
-  const colors = TONES.map((_, i) => palette.getPropertyValue(`--tone-${i}`).trim());
+  const colors = scale.map((_, i) => palette.getPropertyValue(`--tone-${i}`).trim());
   const matrix = placement(map);
   const regions = SHAPES.map(({ adcode, name, lat, lon, path, span, north }) => {
     const { x, y } = matrix.transformPoint({ x: lon, y: northing(lat) });
     const top = matrix.transformPoint({ x: lon, y: northing(north) }).y;
-    const score = scoreOn(curves, adcode, day);
-    const priority = adcode === active ? 3 : adcode === event?.origin_adcode ? 2 : adcode === home ? 1 : 0;
-    return { adcode, name, x, y, top, path, span: span * matrix.a, score, tone: toneOf(score), priority };
-  }).sort((a, b) => b.priority - a.priority || b.score - a.score);
+    const value = values.get(adcode) ?? 0;
+    const priority = adcode === active ? 3 : adcode === source ? 2 : adcode === home ? 1 : 0;
+    return { adcode, name, x, y, top, path, span: span * matrix.a, value, tone: toneOf(scale, value), priority };
+  }).sort((a, b) => b.priority - a.priority || b.value - a.value);
 
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.clearRect(0, 0, width, height);
@@ -86,11 +86,11 @@ export function drawRisk(canvas: HTMLCanvasElement, map: TMap.Map, view: RiskVie
   ctx.restore();
 
   const points = new Map(regions.map((region) => [region.adcode, region]));
-  const origin = event && points.get(event.origin_adcode);
+  const origin = source && points.get(source);
   if (origin) {
     ctx.strokeStyle = INK;
     ctx.lineWidth = 2;
-    for (const { adcode, relation } of event.reach.slice(0, 40)) {
+    for (const { adcode, relation } of reach.slice(0, 40)) {
       const to = points.get(adcode);
       if (!to || to === origin) continue;
       ctx.setLineDash(relation === "inferred" ? [4, 5] : []);
@@ -114,11 +114,11 @@ export function drawRisk(canvas: HTMLCanvasElement, map: TMap.Map, view: RiskVie
   ctx.strokeStyle = "white";
   ctx.lineWidth = 4;
   const taken: { x: number; y: number; half: number }[] = [];
-  for (const { name, x, y: center, top, span, score, tone, priority } of regions) {
-    const text = score ? `${name} ${score}` : name;
+  for (const { name, x, y: center, top, span, value, tone, priority } of regions) {
+    const text = value ? `${name} ${value}` : name;
     const half = ctx.measureText(text).width / 2 + 4;
     const fits = span >= half * 2;
-    if (!priority && tone < LABELLED_TONE && !(score && fits)) continue;
+    if (!priority && tone < labelFrom && !(value && fits)) continue;
     const y = fits ? center : top - 12;
     if (x < half || x + half > width || y < 16 || y > height) continue;
     if (taken.some((p) => Math.abs(x - p.x) < half + p.half && Math.abs(y - p.y) < 28)) continue;

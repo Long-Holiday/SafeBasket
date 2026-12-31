@@ -3,9 +3,12 @@ import { cityOf, isCovered } from "@/shared/geo/cities";
 import { regionAt } from "@/shared/geo/regions";
 import { loadTencentMap } from "@/shared/geo/tencent";
 import styles from "./ChinaMap.module.css";
-import { drawRisk, type RiskView } from "./drawRisk";
+import { drawMap, type Scene } from "./drawMap";
 
-interface Props extends RiskView {
+interface Props {
+  label: string;
+  scene: Scene;
+  focus: string | null;
   view: { close: boolean };
   onHover: (adcode: string | null) => void;
   onPick: (adcode: string) => void;
@@ -13,12 +16,11 @@ interface Props extends RiskView {
 
 const cityAt = ({ latLng }: TMap.MapEvent) => regionAt(latLng.lat, latLng.lng);
 
-export function ChinaMap({ curves, day, home, active, view, event, onHover, onPick }: Props) {
+export function ChinaMap({ label, scene, focus, view, onHover, onPick }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const overlay = useRef<HTMLCanvasElement>(null);
   const [map, setMap] = useState<TMap.Map | null>(null);
   const [failed, setFailed] = useState(false);
-  const focus = event?.origin_adcode ?? home;
   const center = view.close && isCovered(focus) ? cityOf(focus) : null;
   const click = useEffectEvent((e: TMap.MapEvent) => {
     const adcode = cityAt(e);
@@ -93,7 +95,7 @@ export function ChinaMap({ curves, day, home, active, view, event, onHover, onPi
     let frame = 0;
     const redraw = () => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => drawRisk(canvas, map, { curves, day, home, active, event }));
+      frame = requestAnimationFrame(() => drawMap(canvas, map, scene));
     };
     redraw();
     map.on("bounds_changed", redraw);
@@ -105,12 +107,12 @@ export function ChinaMap({ curves, day, home, active, view, event, onHover, onPi
       map.off("resize", redraw);
       theme.removeEventListener("change", redraw);
     };
-  }, [map, curves, day, home, active, event]);
+  }, [map, scene]);
 
   if (failed) {
     return (
       <div className={styles.notice}>
-        腾讯地图加载失败，仍可查看城市排行和事件。
+        腾讯地图加载失败，仍可查看旁边的列表。
         <button type="button" onClick={() => setFailed(false)}>重新加载地图</button>
       </div>
     );
@@ -121,7 +123,7 @@ export function ChinaMap({ curves, day, home, active, view, event, onHover, onPi
         ref={container}
         className={styles.map}
         role="region"
-        aria-label={center ? `${center.name}周边风险地图` : "全国 340 城风险地图"}
+        aria-label={`${center ? `${center.name}周边` : "全国 340 城"}${label}`}
         aria-busy={!map}
       />
       <canvas className={styles.overlay} ref={overlay} aria-hidden="true" />

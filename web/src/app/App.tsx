@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { BoardSection } from "@/features/board/BoardSection";
+import { lazy, useEffect, useRef, useState } from "react";
+import { NoticeSection } from "@/features/board/NoticeSection";
 import { CityPicker } from "@/features/city/CityPicker";
 import { ForecastPanel } from "@/features/forecast/ForecastPanel";
 import { RegionPanel } from "@/features/forecast/RegionPanel";
@@ -11,12 +11,15 @@ import { cityBrief, regionBrief } from "@/features/today/brief";
 import { widerThan } from "@/shared/geo/places";
 import { recall, remember } from "@/shared/lib/storage";
 import styles from "./App.module.css";
-import { NationSection } from "./NationSection";
+import { LazySection } from "./LazySection";
 import { notices } from "./notice";
 import { RepositoryLink } from "./RepositoryLink";
 import { ShareButton } from "./ShareButton";
 import { linkTo, recentPlaces, usePlace } from "./usePlace";
 import { riskIn, useReport } from "./useReport";
+
+const NationPanel = lazy(() => import("@/features/nation/NationPanel"));
+const CompanyPanel = lazy(() => import("@/features/board/CompanyPanel"));
 
 const REGION_FOODS = 9;
 
@@ -36,6 +39,7 @@ function LargeText() {
 export function App() {
   const { place, chosen, choose } = usePlace();
   const { adcode } = place;
+  const home = place.level === "city" ? adcode : null;
   const { report, pending, failed, retry } = useReport(adcode);
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<{ adcode: string; food: string } | null>(null);
@@ -150,8 +154,15 @@ export function App() {
             )}
           </div>
         )}
-        <NationSection home={place.level === "city" ? adcode : null} onCity={go} />
-        {report && <BoardSection version={report.meta.data_version} />}
+        <LazySection id="nation" title="全国正在发生什么">
+          <NationPanel home={home} onCity={go} />
+        </LazySection>
+        {report && (
+          <LazySection id="company" title="问题企业">
+            <CompanyPanel version={report.meta.data_version} home={home} />
+          </LazySection>
+        )}
+        {report && <NoticeSection version={report.meta.data_version} />}
         {report && <HealthTip version={report.meta.data_version} />}
       </main>
       {report && <Guide meta={report.meta} />}

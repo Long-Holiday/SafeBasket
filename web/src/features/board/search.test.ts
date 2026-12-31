@@ -4,6 +4,7 @@ import { matching } from "./search";
 
 const company = (name: string, food: string, product: string): Company => ({
   name,
+  adcode: null,
   foods: [food],
   failures: [],
   products: [product],

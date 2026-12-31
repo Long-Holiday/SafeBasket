@@ -4,7 +4,7 @@ from datetime import timedelta
 from itertools import chain
 from pathlib import Path
 
-from safebasket.contracts.board import BoardPayload, CompanyProfile, UndatedNotice
+from safebasket.contracts.board import BoardPayload, CompanyProfile, OfficialNotice
 from safebasket.contracts.event import ActiveEvent
 from safebasket.contracts.output import (
     TODAY,
@@ -27,6 +27,7 @@ from safebasket.contracts.reference import City
 from safebasket.contracts.tip import HealthTip, TipPayload
 
 from .board import companies
+from .places import Gazetteer
 
 
 def band(score: int) -> Band:
@@ -92,11 +93,11 @@ def write(path: Path, payload: Version) -> None:
 def emit(
     out: Path,
     meta: MetaPayload,
-    expected: set[str],
+    cities: dict[str, City],
     events: list[ActiveEvent],
     results: Iterable[tuple[City, dict[str, Series], dict[str, Trace]]],
     tip: HealthTip | None,
-    notices: list[UndatedNotice],
+    notices: list[OfficialNotice],
     profiles: list[CompanyProfile],
 ) -> None:
     (out / "cities").mkdir()
@@ -107,7 +108,7 @@ def emit(
     reached: dict[str, list[Reach]] = {event.event_id: [] for event in events}
     for city, series, traces in results:
         code = city.adcode
-        if code in summaries or code not in expected:
+        if code in summaries or code not in cities:
             raise ValueError(f"Duplicate or unexpected city: {code}")
         summaries[code], advice = describe(city, series, meta)
         for food, curve in series.items():
@@ -127,7 +128,7 @@ def emit(
                 series=series,
             ),
         )
-    if expected != summaries.keys():
+    if cities.keys() != summaries.keys():
         raise ValueError("Missing city output")
     digests = [
         EventDigest(
@@ -146,7 +147,7 @@ def emit(
     board = BoardPayload(
         **version,
         notices=sorted(notices, key=lambda n: (n.source.published_at, n.title), reverse=True),
-        companies=companies(events, notices, profiles),
+        companies=companies(events, notices, profiles, Gazetteer(cities.values())),
     )
     write(out / "board.json", board)
     write(out / "health_tip.json", TipPayload(**version, tip=tip))

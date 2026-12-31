@@ -15,20 +15,23 @@
   margin: 0.4rem 0 1.4rem;
   color: var(--ink-soft);
 }
-.board h3 {
+.board h3,
+.cards li h3 {
   margin: 0;
   font-size: 1.15rem;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
-.board a {
+.board a,
+.cards a {
   display: inline-flex;
   align-items: center;
   min-height: var(--tap);
   overflow-wrap: anywhere;
   text-underline-offset: 0.2em;
 }
-.board small {
+.cards small,
+.notices small {
   display: block;
   color: var(--ink-soft);
   font-size: var(--small);
@@ -58,7 +61,6 @@
 }
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr));
   gap: 1rem;
 }
 .cards > li {
@@ -79,13 +81,22 @@
 .cards dd {
   margin: 0;
 }
-.more {
-  margin-top: 1.4rem;
-  padding: 0 1.4rem;
-  border: 1px solid var(--ink);
-  border-radius: var(--round);
+.intro {
+  max-width: 44em;
+  margin: -0.6rem 0 1.4rem;
+  color: var(--ink-soft);
+}
+.back {
+  padding: 0;
+  border: 0;
   background: none;
-  font-weight: 700;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.3em;
+}
+.results {
+  max-height: 36rem;
+  overflow-y: auto;
 }
 .notices > li {
   max-width: 52em;

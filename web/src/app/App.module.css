@@ -95,16 +95,16 @@
   margin: 0 auto;
   padding: 1.6rem var(--gutter);
 }
-.nation {
+.lazy {
   min-height: 48rem;
   border-top: 1px solid var(--line-strong);
 }
-.nation > div {
+.lazy > div {
   max-width: var(--page);
   margin: 0 auto;
   padding: 2.8rem var(--gutter) 3.4rem;
 }
-.nation h2 {
+.lazy h2 {
   margin: 0 0 1.2rem;
   font-size: 1.7rem;
 }

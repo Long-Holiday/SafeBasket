@@ -5,10 +5,11 @@ from pydantic import Field
 
 from .event import Link, Source
 from .output import Version
-from .reference import Contract, Text
+from .reference import Adcode, Contract, Text
 
 KNOWN_PROFILE = timedelta(days=30)
 EMPTY_PROFILE = timedelta(days=3)
+SHORTEST_NAME = 5
 ORGANISATION = re.compile(
     r"(?:公司|集团|厂|合作社|超市|商店|便利店|商行|经营部|批发部|餐厅|酒店|酒楼|饭店|食堂"
     r"|[店部行铺坊馆场档摊社])(?:[（(][^（()）]*[）)])?$"
@@ -19,7 +20,12 @@ PRODUCER = re.compile(r"(?:公司|集团|厂|合作社)(?:[（(][^（()）]*[）
 
 def identifiable(name: str) -> bool:
     balanced = sum(map(name.count, "（(")) == sum(map(name.count, "）)"))
-    return balanced and bool(ORGANISATION.search(name)) and not ANONYMOUS.search(name)
+    named = len(name) >= SHORTEST_NAME and balanced
+    return named and bool(ORGANISATION.search(name)) and not ANONYMOUS.search(name)
+
+
+def trade_name(name: str) -> str:
+    return re.sub(r"[（(]个体工商户[）)]$", "", name)
 
 
 def same_food(one: str, other: str) -> bool:
@@ -36,9 +42,10 @@ class NamedFinding(Contract):
     problem: Text | None
 
 
-class UndatedNotice(Contract):
+class OfficialNotice(Contract):
     title: Text
-    region: Text
+    issuer: Text
+    is_dated: bool
     summary: Text
     advice: Text
     source: Source
@@ -60,30 +67,33 @@ class Failure(Contract):
 
 class CompanyProfile(Contract):
     name: Text
+    address: Text | None = None
     failures: list[Failure]
     products: list[Text] = Field(max_length=3)
     products_url: Link | None
     checked_at: date
 
     def is_fresh(self, today: date) -> bool:
-        lifetime = KNOWN_PROFILE if self.failures or self.products else EMPTY_PROFILE
+        lifetime = (
+            KNOWN_PROFILE if self.failures or self.products or self.address else EMPTY_PROFILE
+        )
         return today - self.checked_at < lifetime
 
 
 class DemoBoard(Contract):
-    notice: UndatedNotice
+    notice: OfficialNotice
     profile: CompanyProfile
 
 
 class Mention(Contract):
     title: Text
-    day: date
     is_dated: bool
     source: Source
 
 
 class Company(Contract):
     name: Text
+    adcode: Adcode | None
     mentions: list[Mention] = Field(min_length=1)
     foods: list[Text]
     failures: list[Failure]
@@ -92,5 +102,5 @@ class Company(Contract):
 
 
 class BoardPayload(Version):
-    notices: list[UndatedNotice]
+    notices: list[OfficialNotice]
     companies: list[Company]

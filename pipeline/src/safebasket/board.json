@@ -1,7 +1,8 @@
 {
   "notice": {
     "title": "模拟通告：3批次食品抽检不合格",
-    "region": "模拟省",
+    "issuer": "模拟市市场监督管理局",
+    "is_dated": false,
     "summary": "这是模拟数据。抽检发现3批次食品不合格，涉及一家生产企业和一家超市。",
     "advice": "核对家里食品的生产企业和批号，相同批次不要再吃。",
     "source": {
@@ -36,6 +37,7 @@
       "虾干"
     ],
     "products_url": "https://example.org/products",
-    "checked_at": "2026-01-01"
+    "checked_at": "2026-01-01",
+    "address": "黑龙江省哈尔滨市"
   }
 }

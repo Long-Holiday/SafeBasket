@@ -1,16 +1,14 @@
 import { type Curves, peaks } from "@/shared/contract/curves";
 import type { Timeline } from "@/shared/contract/risk";
+import type { Scale } from "@/shared/map/scale";
 
-export const TONES = [
+export const RISK_SCALE: Scale = [
   { floor: 0, label: "无信号" },
   { floor: 1, label: "1–9" },
   { floor: 10, label: "10–29" },
   { floor: 30, label: "30–59 留心" },
   { floor: 60, label: "60 以上 暂避" },
-] as const;
-
-export const toneOf = (score: number): number =>
-  TONES.findLastIndex(({ floor }) => score >= floor);
+];
 
 export function mergeCurves(timeline: Timeline, food: string | null): Curves {
   const curves = new Map<string, number[]>();
@@ -23,5 +21,5 @@ export function mergeCurves(timeline: Timeline, food: string | null): Curves {
   return curves;
 }
 
-export const scoreOn = (curves: Curves, adcode: string, day: number): number =>
-  curves.get(adcode)?.[day] ?? 0;
+export const scoresOn = (curves: Curves, day: number): ReadonlyMap<string, number> =>
+  new Map([...curves].map(([adcode, scores]) => [adcode, scores[day] ?? 0]));
