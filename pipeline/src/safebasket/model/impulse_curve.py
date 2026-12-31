@@ -135,35 +135,6 @@ def renewal_psi_batch(
     return np.asarray(state.active * (seizure_floor + (1.0 - seizure_floor) * decay))
 
 
-def renewal_psi_scalar(
-    age: float,
-    mean: float,
-    var_path: float,
-    hops: int,
-    beta: float,
-    lam: float,
-    seizure_elapsed: float | None = None,
-    seizure_floor: float = 0.0,
-    seizure_half_life: float = 1.0,
-    pre_exposure_days: float = 0.0,
-    pre_exposure_gain: float = 0.0,
-) -> float:
-    values = (
-        age,
-        mean,
-        var_path,
-        hops,
-        beta,
-        lam,
-        pre_exposure_days,
-        pre_exposure_gain,
-        seizure_elapsed or 0.0,
-        seizure_floor,
-        seizure_half_life,
-    )
-    return float(renewal_psi_batch(*(np.array([v], dtype=np.float64) for v in values))[0])
-
-
 def _market_state(
     event: ActiveEvent,
     storage: Storage,

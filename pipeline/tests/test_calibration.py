@@ -33,7 +33,6 @@ from safebasket.model.risk_fusion import (
     lookup_baseline,
     series_for,
 )
-from safebasket.model.screening import screening_scores
 from safebasket.pipeline import run
 from safebasket.state.deduplicator import activate
 
@@ -630,45 +629,6 @@ def test_lift_splits_tied_risk_by_batch_count():
         np.array([0.2, 0.2, 0.01]), np.array([5.0, 15.0, 80.0]), np.array([0.0, 4.0, 1.0])
     )
     assert metrics.top_10pct_lift == pytest.approx(4.0)
-
-
-def test_screening_weights_batches_and_ignores_candidate_counts(refs):
-    cities, _, _ = refs
-    record = InspectionRecord(
-        inspection_date=date(2026, 3, 4),
-        adcode=next(iter(cities)),
-        storage="ambient",
-        sample_count=10,
-        fail_count=2,
-    )
-    train = [record, record.model_copy(update={"sample_count": 90, "fail_count": 0})]
-    test = [r.model_copy(update={"inspection_date": date(2026, 4, 1)}) for r in train]
-    np.testing.assert_allclose(screening_scores(train, test, cities), [0.02, 0.02], atol=1e-6)
-    with pytest.raises(ValueError, match="precede"):
-        screening_scores(train, train, cities)
-
-
-def test_screening_new_city_does_not_change_existing_ranks(refs):
-    cities, _, _ = refs
-    first, second, unseen = list(cities)[:3]
-    train = [
-        InspectionRecord(
-            inspection_date=date(2026, 3, day),
-            adcode=code,
-            storage="ambient",
-            sample_count=100,
-            fail_count=fails,
-        )
-        for day in range(1, 21)
-        for code, fails in [(first, 1), (second, 10)]
-    ]
-    test = [
-        train[0].model_copy(update={"adcode": code, "inspection_date": date(2026, 4, 1)})
-        for code in (first, second, unseen)
-    ]
-    scores = screening_scores(train, test, cities)
-    np.testing.assert_allclose(scores[:2], screening_scores(train, test[:2], cities))
-    assert scores[0] < scores[1] and np.isfinite(scores[2])
 
 
 def test_real_inspection_dataset_integrity_and_benchmark(refs):

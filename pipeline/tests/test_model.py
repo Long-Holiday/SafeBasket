@@ -27,7 +27,7 @@ from safebasket.model.impulse_curve import (
     impulse,
     media_coverage_score,
     pre_exposure_window,
-    renewal_psi_scalar,
+    renewal_psi_batch,
 )
 from safebasket.model.risk_fusion import EXPLANATION_SCORE_FLOOR, Forecast, fuse, percentages
 from safebasket.publish.emitter import band, reach_of
@@ -272,12 +272,24 @@ def test_renewal_matches_closed_form_with_exponential_shelf_life():
     shape, mean, lifetime = 2.5, 1.5, 4.0
     rate = shape / mean
     adjusted = rate - 1.0 / lifetime
-    for age in (0.5, 2.0, 4.0, 8.0, 12.0, 20.0):
-        exact = (
-            (rate / adjusted) ** shape * math.exp(-age / lifetime) * gammainc(shape, adjusted * age)
-        )
-        computed = renewal_psi_scalar(age, mean, 0.0, 1, 1.0, lifetime)
-        assert computed == pytest.approx(exact, abs=5e-5)
+    ages = np.array([0.5, 2.0, 4.0, 8.0, 12.0, 20.0])
+    exact = (rate / adjusted) ** shape * np.exp(-ages / lifetime) * gammainc(shape, adjusted * ages)
+    zeros = np.zeros_like(ages)
+    ones = np.ones_like(ages)
+    computed = renewal_psi_batch(
+        age=ages,
+        mean=ones * mean,
+        var_path=zeros,
+        hops=ones,
+        beta=ones,
+        lam=ones * lifetime,
+        pre_exposure_days=zeros,
+        pre_exposure_gain=zeros,
+        seizure_elapsed=zeros,
+        seizure_floor=zeros,
+        seizure_half_life=ones,
+    )
+    np.testing.assert_allclose(computed, exact, atol=5e-5, rtol=0)
 
 
 def test_renewal_convolution_broadens_with_transit_variance(report, refs, now):

@@ -9,83 +9,11 @@ from safebasket.contracts.event import ActiveEvent
 from safebasket.contracts.freight import Freight
 from safebasket.contracts.reference import STORAGES, City, Parameters, Storage
 
-from .flow_kernel import (
-    damp_destinations,
-    fit_kernels,
-    mean_log_share,
-    normalize_sources,
-    observed_batches,
-    same_province,
-    source_shares,
-)
+from .flow_kernel import fit_kernels, mean_log_share, observed_batches, source_shares
 from .freight import FreightCosts, Matrix
 from .graph_diffusion import Network
 
 type Flows = dict[Storage, Matrix]
-
-
-def _boosted_shares(
-    observed: Flows, shares: Flows, cities: dict[str, City], costs: FreightCosts
-) -> Flows:
-    import lightgbm as lgb
-
-    codes = costs.codes
-    size = np.log([cities[code].population or 5_000_000 for code in codes])
-    size -= size.mean()
-    hub = np.array([cities[code].hub for code in codes], dtype=float)
-    home = same_province(codes)
-
-    def features(storage: Storage, category: int) -> Matrix:
-        columns = np.broadcast_arrays(
-            costs.haul(storage).cost, size[:, None], hub[:, None], size, hub, home, category
-        )
-        return np.stack(columns, axis=-1)
-
-    samples: list[Matrix] = []
-    targets: list[Matrix] = []
-    weights: list[Matrix] = []
-    for category, storage in enumerate(STORAGES):
-        batches = damp_destinations(observed[storage])
-        expected = shares[storage] * batches.sum(axis=0)
-        inputs = features(storage, category)
-        for label, mass in enumerate((expected, batches)):
-            active = mass > 0
-            samples.append(inputs[active])
-            targets.append(np.full(active.sum(), label, dtype=float))
-            weights.append(mass[active])
-    dataset = lgb.Dataset(
-        np.vstack(samples),
-        label=np.concatenate(targets),
-        weight=np.concatenate(weights),
-        categorical_feature=[6],
-    )
-    model = lgb.train(
-        {
-            "objective": "binary",
-            "monotone_constraints": [-1, 0, 0, 0, 0, 1, 0],
-            "learning_rate": 0.05,
-            "num_leaves": 7,
-            "max_depth": 3,
-            "min_sum_hessian_in_leaf": 5.0,
-            "lambda_l2": 5.0,
-            "seed": 42,
-            "deterministic": True,
-            "force_col_wise": True,
-            "num_threads": 1,
-            "verbosity": -1,
-        },
-        dataset,
-        num_boost_round=80,
-    )
-    result: Flows = {}
-    for category, storage in enumerate(STORAGES):
-        inputs = features(storage, category)
-        correction = model.predict(
-            inputs.reshape(-1, inputs.shape[-1]), raw_score=True, num_threads=1
-        )
-        logits = np.log(np.maximum(shares[storage], 1e-12))
-        result[storage] = normalize_sources(logits + np.asarray(correction).reshape(logits.shape))
-    return result
 
 
 def _flow_scores(test: Flows, prediction: Flows, full: Flows) -> tuple[float, float, float]:
@@ -111,28 +39,21 @@ def provenance_scores(
     codes = costs.codes
     provinces = np.array([code[:2] for code in codes])
     observed = observed_batches(logistics, codes)
-    full_tree = _boosted_shares(observed, full_shares, cities, costs)
     reports: dict[str, dict[str, float]] = {}
     for province in sorted({r.target_adcode[:2] for r in logistics}):
         held_out = provinces == province
-        train = {s: counts * ~held_out for s, counts in observed.items()}
         test = {s: counts * held_out for s, counts in observed.items()}
         kernels = fit_kernels(
             [r for r in logistics if r.target_adcode[:2] != province], cities, costs
         )
         shares = {s: source_shares(kernels[s], costs.haul(s).cost, codes) for s in STORAGES}
-        tree = _boosted_shares(train, shares, cities, costs)
         score, overlap, shift = _flow_scores(test, shares, full_shares)
-        tree_score, tree_overlap, tree_shift = _flow_scores(test, tree, full_tree)
         reports[province] = {
             "batches": sum(float(counts.sum()) for counts in test.values()),
             "uniform": round(-math.log(len(codes) - 1), 6),
             "kernel": round(score, 6),
             "flow_overlap": round(overlap, 6),
             "mean_source_shift": round(shift, 6),
-            "tree": round(tree_score, 6),
-            "tree_flow_overlap": round(tree_overlap, 6),
-            "tree_mean_source_shift": round(tree_shift, 6),
         }
     return reports
 

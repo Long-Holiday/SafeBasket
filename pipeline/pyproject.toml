@@ -23,7 +23,6 @@ dev = [
     "mypy>=1.15,<2",
     "import-linter>=2.1,<3",
     "types-pyyaml",
-    "lightgbm>=4.6,<5",
 ]
 
 [tool.ruff]

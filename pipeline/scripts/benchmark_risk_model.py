@@ -43,7 +43,6 @@ from safebasket.model.graph_diffusion import Network
 from safebasket.model.hazard import prepare_terms, raw_hazards_for_records
 from safebasket.model.impulse_curve import event_signal, impulse
 from safebasket.model.metrics import evaluate_predictions
-from safebasket.model.screening import screening_scores
 from safebasket.publish.emitter import band
 from safebasket.reference import ROOT, reference
 from safebasket.state.deduplicator import activate
@@ -211,12 +210,7 @@ def _evaluate_real_cv(
         for arr in np.array_split(np.arange(len(unique_dates)), eff_folds + 1)
     ]
 
-    variant_names = (
-        "baseline_eb",
-        "uncalibrated",
-        "calibrated",
-        "lightgbm",
-    )
+    variant_names = ("baseline_eb", "uncalibrated", "calibrated")
     preds: dict[str, list[float]] = {name: [] for name in variant_names}
     all_n: list[int] = []
     all_k: list[int] = []
@@ -262,7 +256,6 @@ def _evaluate_real_cv(
         )
 
         fold_preds = {
-            "lightgbm": screening_scores(train_insp, test_insp, cities),
             "baseline_eb": predict_inspections(
                 test_insp, events, cities, freight, params, raw_eb_cal, use_events=False
             ),
@@ -357,11 +350,7 @@ def _evaluate_real_cv(
             name: evaluate_predictions(
                 p_arr[name][smask], sn, sk, baseline_probs=None if name == "baseline_eb" else seb
             ).model_dump()
-            for name in (
-                "baseline_eb",
-                "calibrated",
-                "lightgbm",
-            )
+            for name in ("baseline_eb", "calibrated")
         }
         per_storage[storage] = {
             "record_count": int(smask.sum()),
@@ -375,9 +364,6 @@ def _evaluate_real_cv(
         "folds": fold_summaries,
         "rolling_origin_real_inspections": {k: v.model_dump() for k, v in overall_metrics.items()},
         "comparison_deltas": {
-            "lightgbm_minus_calibrated": _metric_delta(
-                overall_metrics["lightgbm"], overall_metrics["calibrated"]
-            ),
             "calibrated_minus_baseline_eb": _metric_delta(
                 overall_metrics["calibrated"], overall_metrics["baseline_eb"]
             ),
@@ -410,11 +396,6 @@ def run_real_benchmark(dataset_dir: Path, folds: int = 4) -> dict[str, Any]:
         "mean_held_out_log_share": province_mean("kernel"),
         "mean_held_out_flow_overlap": province_mean("flow_overlap"),
         "mean_source_shift": province_mean("mean_source_shift"),
-        "monotone_lightgbm_residual": {
-            "mean_held_out_log_share": province_mean("tree"),
-            "mean_held_out_flow_overlap": province_mean("tree_flow_overlap"),
-            "mean_source_shift": province_mean("tree_mean_source_shift"),
-        },
         "named_event_destinations": named_destination_auc(unique, network, shares),
         "destinations_before_publication": replay_destinations(
             unique, logistics, cities, freight, params
