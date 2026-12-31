@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 import yaml
 from pydantic import TypeAdapter
 
+from .contracts.budget import Budget
 from .contracts.calibration import CalibrationArtifact
 from .contracts.event import (
     CST,
@@ -30,6 +31,7 @@ from .extract.evidence import confirmed_no_distribution
 from .extract.health_tip import discover
 from .extract.prefilter import Rules, cluster, reviewable, usable
 from .ingest.bing import Bing
+from .ingest.deepseek_fetch import DeepSeekFetch
 from .ingest.google import Google, spans
 from .ingest.literature import Literature
 from .ingest.news import Reader, collect
@@ -154,6 +156,7 @@ def gather(
     replay: Replay | None = None,
 ) -> tuple[list[Report], Status]:
     recorder = literature = None
+    budget = Budget(allowance("MAX_DAILY_COST_CNY"), state.meta.estimated_cny)
     with ExitStack() as stack:
         if replay:
             articles, failures = replay.articles, replay.inputs.failed_feeds
@@ -182,7 +185,8 @@ def gather(
                 recorder.start(now, state, len(rules.queries) * len(windows), failures, hours)
             else:
                 articles, failures = collect(*feeds)
-            reader = Reader(client, google, bing, recorder.page if recorder else None)
+            fallback = DeepSeekFetch(client, os.environ["DEEPSEEK_API_KEY"], budget)
+            reader = Reader(client, google, bing, fallback, recorder.page if recorder else None)
         extractor: DeepSeek | Replay
         if replay and not replay.reextract:
             extractor = replay
@@ -202,9 +206,8 @@ def gather(
                 cities,
                 os.getenv("DEEPSEEK_MODEL") or "deepseek-flash",
                 allowance("MAX_LLM_CALLS_PER_RUN"),
-                allowance("MAX_DAILY_COST_CNY"),
+                budget,
                 state.meta.tokens,
-                state.meta.estimated_cny,
                 recorder.completion if recorder else None,
                 now.astimezone(UTC).date(),
             )
@@ -239,7 +242,7 @@ def gather(
             ):
                 state.add_tip(tip)
             state.meta.tokens = extractor.tokens
-            state.meta.estimated_cny = extractor.spent
+            state.meta.estimated_cny = budget.spent
         else:
             logger.info(
                 "Replayed %s responses (%s recorded tokens)", extractor.calls, extractor.tokens

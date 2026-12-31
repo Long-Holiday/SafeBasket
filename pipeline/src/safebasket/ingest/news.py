@@ -19,6 +19,7 @@ from .google import HOST, Google, legacy
 FETCH_ERRORS = (OSError, httpx.HTTPError, ValueError, TypeError, KeyError, RuntimeError)
 logger = logging.getLogger(__name__)
 type PageSink = Callable[[str, bytes], None]
+type PageFetch = Callable[[str], str]
 
 
 def collect(
@@ -95,15 +96,27 @@ def download(client: httpx.Client, url: str, keep: PageSink | None = None) -> tu
             from trafilatura import extract
 
             text = extract(bytes(payload), include_comments=False, favor_precision=True) or ""
-            return url, text[:MAX_TEXT_CHARS]
+            return url, text
     return url, ""
+
+
+def sourced(article: Article, media: str, url: str, text: str) -> Article:
+    source = Source(media=media, url=url, published_at=article.source.published_at)
+    body = text[:MAX_TEXT_CHARS] if len(text) >= 30 else ""
+    return article.model_copy(update={"source": source, "body": body})
 
 
 class Reader:
     def __init__(
-        self, client: httpx.Client, google: Google, bing: Bing, keep: PageSink | None = None
+        self,
+        client: httpx.Client,
+        google: Google,
+        bing: Bing,
+        fallback: PageFetch,
+        keep: PageSink | None = None,
     ):
         self.client = client
+        self.fallback = fallback
         self.keep = keep
         self.google = google
         self.bing = bing
@@ -113,11 +126,20 @@ class Reader:
         return self.google.failures
 
     def read(self, article: Article, media: str, url: str) -> Article:
-        url, text = download(self.client, url, self.keep)
-        source = Source(media=media, url=url, published_at=article.source.published_at)
-        return article.model_copy(
-            update={"source": source, "body": text if len(text) >= 30 else ""}
-        )
+        return sourced(article, media, *download(self.client, url, self.keep))
+
+    def recover(self, article: Article, url: str) -> Article:
+        media = article.source.media
+        found = None
+        try:
+            found = self.read(article, media, url)
+        except (OSError, httpx.HTTPError) as exc:
+            logger.info("Download failed: %s", type(exc).__name__)
+        if found and found.body:
+            return found
+        url = found.source.url if found else url
+        fetched = sourced(article, media, url, self.fallback(url))
+        return fetched if fetched.body else found or article
 
     def reprint(self, article: Article) -> Article | None:
         try:
@@ -142,7 +164,7 @@ class Reader:
                 if not direct and (found := self.reprint(article)):
                     return found
                 url = direct or self.google.decode(url)
-            return self.read(article, article.source.media, url)
+            return self.recover(article, url)
         except FETCH_ERRORS as exc:
             logger.info("Using RSS fallback: %s", type(exc).__name__)
             return article

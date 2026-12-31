@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import RootModel, ValidationError
 
+from safebasket.contracts.budget import Budget
 from safebasket.contracts.event import Alert, Article, Incident, Rejected
 from safebasket.contracts.reference import NATION, City, Location, Storage
 
@@ -258,9 +259,8 @@ class DeepSeek:
         cities: dict[str, City],
         model: str,
         limit: float,
-        daily_cny: float,
+        budget: Budget,
         tokens: int,
-        spent: float,
         record: Callable[[str, bytes, bytes], None] | None = None,
         as_of_utc: date | None = None,
     ):
@@ -268,9 +268,8 @@ class DeepSeek:
         self.cities = cities
         self.model = model
         self.remaining = limit
-        self.daily_cny = daily_cny
+        self.budget = budget
         self.tokens = tokens
-        self.spent = spent
         self.record = record
         self.as_of_utc = as_of_utc
         self.next_request = 0.0
@@ -283,12 +282,11 @@ class DeepSeek:
             sum(len(str(m["content"]).encode()) for m in messages) + 128
         ) * 2.0 / 1e6 + MAX_OUTPUT_TOKENS * 8.0 / 1e6
         for attempt in range(4):
-            if self.remaining <= 0 or self.spent + reserve > self.daily_cny or self.failures >= 3:
+            if self.remaining <= 0 or self.failures >= 3 or not self.budget.reserve(reserve):
                 raise Unavailable("Budget or circuit open")
             time.sleep(max(0, self.next_request - time.monotonic()))
             self.next_request = time.monotonic() + 4.01
             self.remaining -= 1
-            self.spent += reserve
             try:
                 response = self.client.chat.completions.with_raw_response.create(
                     model=self.model,
@@ -302,7 +300,7 @@ class DeepSeek:
                     self.record(key, response.http_request.content, response.content)
                 answer = response.parse()
             except BadRequestError as exc:
-                self.spent -= reserve
+                self.budget.refund(reserve)
                 if self.record:
                     self.record(key, exc.request.content, json.dumps({"error": exc.body}).encode())
                 raise Refused(exc.message) from exc
@@ -324,9 +322,9 @@ class DeepSeek:
             self.failures = 0
             if usage := answer.usage:
                 self.tokens += usage.total_tokens
-                self.spent += (
-                    usage.prompt_tokens * 2.0 + usage.completion_tokens * 8.0
-                ) / 1e6 - reserve
+                self.budget.refund(
+                    reserve - (usage.prompt_tokens * 2.0 + usage.completion_tokens * 8.0) / 1e6
+                )
             return completion_text(answer.model_dump())
         raise Unavailable("Retries exhausted")
 

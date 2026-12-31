@@ -121,11 +121,11 @@ Fork 本仓库并启用 GitHub Actions，在仓库设置中添加以下配置，
 
 | 名称 | 类型 | 用途 |
 | --- | --- | --- |
-| `DEEPSEEK_API_KEY` | Secret | 新闻结构化抽取、生成健康小贴士 |
+| `DEEPSEEK_API_KEY` | Secret | 新闻结构化抽取、正文抓取回退、生成健康小贴士 |
 | `CLOUDFLARE_API_TOKEN` | Secret | 发布页面，需要 Cloudflare Pages 编辑权限 |
 | `CLOUDFLARE_ACCOUNT_ID` | Variable | Cloudflare 账户 |
 | `VITE_TENCENT_MAP_KEY` | Variable，可选 | 腾讯地图底图 |
-| `MAX_DAILY_COST_CNY` | Variable，可选 | 每日抽取费用的估算上限（元） |
+| `MAX_DAILY_COST_CNY` | Variable，可选 | 每日抽取与正文抓取费用的估算上限（元） |
 
 前端是纯静态页面，也可以运行 `npm run build`，把 `web/dist/` 上传到其他静态托管。
 

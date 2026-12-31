@@ -5,6 +5,7 @@ import httpx
 import pytest
 import yaml
 
+from safebasket.contracts.budget import Budget
 from safebasket.contracts.tip import HealthTip
 from safebasket.extract.deepseek_client import DeepSeek, Unavailable
 from safebasket.extract.health_tip import DOMAINS, ROTATION_SECONDS, discover
@@ -70,7 +71,7 @@ def scripted(monkeypatch):
             return reply
 
         monkeypatch.setattr(DeepSeek, "request", request)
-        return DeepSeek(None, {}, "test", 40, 2, 0, 0).answer, sent
+        return DeepSeek(None, {}, "test", 40, Budget(2), 0).answer, sent
 
     return script
 

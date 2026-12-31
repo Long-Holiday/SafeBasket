@@ -156,7 +156,7 @@ def test_reprint_replaces_decoding_only_for_same_recent_equally_trusted_story(
     client, google, bing = connect(lambda _: httpx.Response(200, text=feed))
     monkeypatch.setattr("safebasket.ingest.news.download", download)
     monkeypatch.setattr(google, "decode", lambda _: "https://example.org/decoded")
-    reader = Reader(client, google, bing)
+    reader = Reader(client, google, bing, lambda _: "")
     found = reader.enrich(article)
     assert visited == ["empty", "match"] and found.body
     assert (found.source.media, found.title) == ("腾讯网", TITLE)

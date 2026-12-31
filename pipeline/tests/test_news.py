@@ -9,6 +9,7 @@ import yaml
 from openai import OpenAI
 from pydantic import ValidationError
 
+from safebasket.contracts.budget import Budget
 from safebasket.contracts.event import Alert, Finding, Food, Incident, Report, Source
 from safebasket.contracts.reference import NATION
 from safebasket.extract.deepseek_client import (
@@ -306,7 +307,7 @@ def test_retry_budget_and_queue(monkeypatch, refs, now, alert, article):
     with OpenAI(
         api_key="offline", http_client=httpx.Client(transport=httpx.MockTransport(handler))
     ) as api:
-        extractor = DeepSeek(api, refs[0], "deepseek-flash", 2, 2, 0, 0)
+        extractor = DeepSeek(api, refs[0], "deepseek-flash", 2, Budget(2), 0)
         reports, status = process([[article], [other]], state, extractor, lambda a: a, now)
         assert status == "degraded_llm" and len(reports) == 1 and state.pending == [other]
         assert article.source.key in state.seen and other.source.key not in state.seen
@@ -315,7 +316,7 @@ def test_retry_budget_and_queue(monkeypatch, refs, now, alert, article):
             c["model"] == "deepseek-flash" and c["thinking"] == {"type": "disabled"} for c in calls
         )
         with pytest.raises(Unavailable):
-            DeepSeek(api, refs[0], "test", 40, 0.001, 0, 0).extract(other, now.date(), {})
+            DeepSeek(api, refs[0], "test", 40, Budget(0.001), 0).extract(other, now.date(), {})
         assert len(calls) == 2
 
 
@@ -385,7 +386,7 @@ def roundup(alert, article, refs):
 
 def test_roundup_explains_each_food_with_its_own_finding(roundup, article, refs, now, monkeypatch):
     monkeypatch.setattr(DeepSeek, "request", lambda *_: roundup.model_dump_json())
-    extractor = DeepSeek(None, refs[0], "test", 40, 2, 0, 0)
+    extractor = DeepSeek(None, refs[0], "test", 40, Budget(2), 0)
     reports, _ = process([[article]], Snapshot(), extractor, lambda a: a, now)
     cities, edges, params = refs
     forecast = Forecast(cities, edges, params, now.date())
@@ -520,7 +521,7 @@ def test_refused_article_never_blocks_the_queue_unless_nothing_is_answered(
 
         def run(groups):
             state = Snapshot()
-            client = DeepSeek(api, refs[0], "test", 9, 1, 0, 0, recorder.completion)
+            client = DeepSeek(api, refs[0], "test", 9, Budget(1), 0, recorder.completion)
             reports, status = process(groups, state, client, lambda a: a, now)
             return len(reports), status, state
 
@@ -543,7 +544,7 @@ def test_known_foods_are_offered_to_the_llm_and_reused(monkeypatch, refs, alert,
         return alert.model_dump_json()
 
     monkeypatch.setattr(DeepSeek, "request", answer)
-    extractor = DeepSeek(None, refs[0], "test", 40, 2, 0, 0)
+    extractor = DeepSeek(None, refs[0], "test", 40, Budget(2), 0)
     article.title = "哈尔滨12月24日通报番茄、冻猪肉抽检不合格"
     alert.foods = [Food(name="番茄", mention="番茄", storage="perishable")]
     other = article.model_copy(deep=True)
@@ -602,12 +603,13 @@ def test_llm_usage_is_unlimited_unless_configured(monkeypatch, refs, article, no
     with OpenAI(
         api_key="offline", http_client=httpx.Client(transport=httpx.MockTransport(reject))
     ) as api:
-        client = DeepSeek(api, refs[0], "test", *map(allowance, names), 0, 0)
+        calls_left, daily_cny = map(allowance, names)
+        client = DeepSeek(api, refs[0], "test", calls_left, Budget(daily_cny), 0)
         for _ in range(41):
             assert client.extract(article, now.date(), {}) == []
-        assert len(calls) == 41 and client.spent > 2
+        assert len(calls) == 41 and client.budget.spent > 2
         monkeypatch.setenv(names[0], "1")
-        limited = DeepSeek(api, refs[0], "test", *map(allowance, names), 0, 0)
+        limited = DeepSeek(api, refs[0], "test", allowance(names[0]), Budget(daily_cny), 0)
         limited.extract(article, now.date(), {})
         with pytest.raises(Unavailable):
             limited.extract(article, now.date(), {})
@@ -626,11 +628,11 @@ def test_transient_failure_opens_circuit(monkeypatch, refs, article, now):
         max_retries=0,
         http_client=httpx.Client(transport=httpx.MockTransport(unavailable)),
     ) as api:
-        client = DeepSeek(api, refs[0], "test", 40, 2, 0, 0)
+        client = DeepSeek(api, refs[0], "test", 40, Budget(2), 0)
         for _ in range(2):
             with pytest.raises(Unavailable):
                 client.extract(article, now.date(), {})
-        assert len(requests) == 3 and client.remaining == 37 and 0 < client.spent < 2
+        assert len(requests) == 3 and client.remaining == 37 and 0 < client.budget.spent < 2
 
 
 def test_merge_idempotence_and_suppression(report, now):
