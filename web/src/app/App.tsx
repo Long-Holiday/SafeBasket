@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { BoardSection } from "@/features/board/BoardSection";
 import { CityPicker } from "@/features/city/CityPicker";
 import { ForecastPanel } from "@/features/forecast/ForecastPanel";
 import { RegionPanel } from "@/features/forecast/RegionPanel";
@@ -150,6 +151,7 @@ export function App() {
           </div>
         )}
         <NationSection home={place.level === "city" ? adcode : null} onCity={go} />
+        {report && <BoardSection version={report.meta.data_version} />}
         {report && <HealthTip version={report.meta.data_version} />}
       </main>
       {report && <Guide meta={report.meta} />}

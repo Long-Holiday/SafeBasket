@@ -2,6 +2,7 @@ import type * as z from "zod/mini";
 import {
   type CityRisk,
   type Meta,
+  boardSchema,
   citySchema,
   eventsSchema,
   healthTipSchema,
@@ -54,6 +55,9 @@ export function createClient(fetcher: Fetcher) {
     async city(adcode: string): Promise<CitySnapshot> {
       const { meta, payload } = await versioned(citySchema, `cities/${adcode}`);
       return { meta, city: payload };
+    },
+    async board() {
+      return (await versioned(boardSchema, "board")).payload;
     },
     async healthTip() {
       return (await versioned(healthTipSchema, "health_tip")).payload.tip;

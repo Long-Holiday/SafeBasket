@@ -26,6 +26,9 @@ export const metaSchema = z.object({
   degraded_notice: z.nullable(z.string()),
 });
 
+const link = z.string().check(z.regex(/^https?:\/\//));
+const source = z.object({ media: z.string(), url: link, published_at: day });
+
 const brief = {
   title: z.string(),
   origin_adcode: adcode,
@@ -38,13 +41,7 @@ const brief = {
   media_resonance: z.object({
     article_count: z.int(),
     weighted_score: z.number(),
-    top_sources: z.array(
-      z.object({
-        media: z.string(),
-        url: z.string().check(z.regex(/^https?:\/\//)),
-        published_at: day,
-      }),
-    ),
+    top_sources: z.array(source),
   }),
   plain_summary: z.string(),
 };
@@ -154,5 +151,42 @@ export type Series = z.infer<typeof series>;
 export type Exposure = z.infer<typeof exposure>;
 export type Trace = CityRisk["events"][string];
 export type Timeline = z.infer<typeof timelineSchema>;
+export const boardSchema = z.object({
+  ...version,
+  notices: z.array(
+    z.object({
+      title: z.string(),
+      region: z.string(),
+      summary: z.string(),
+      advice: z.string(),
+      source,
+      findings: z.array(
+        z.object({
+          company: z.string(),
+          food: z.nullable(z.string()),
+          problem: z.nullable(z.string()),
+        }),
+      ),
+    }),
+  ),
+  companies: z.array(
+    z.object({
+      name: z.string(),
+      mentions: z
+        .array(z.object({ title: z.string(), day, is_dated: z.boolean(), source }))
+        .check(z.minLength(1)),
+      foods: z.array(z.string()),
+      failures: z.array(
+        z.object({ food: z.string(), problem: z.nullable(z.string()), url: link }),
+      ),
+      products: z.array(z.string()),
+      products_url: z.nullable(link),
+    }),
+  ),
+});
+
+export type Board = z.infer<typeof boardSchema>;
+export type Company = Board["companies"][number];
+export type Notice = Board["notices"][number];
 export type NationalEvent = z.infer<typeof eventsSchema>["events"][number];
 export type EventBrief = Pick<NationalEvent, keyof NationalEvent & keyof Trace>;

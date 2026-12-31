@@ -1,0 +1,41 @@
+{
+  "notice": {
+    "title": "模拟通告：3批次食品抽检不合格",
+    "region": "模拟省",
+    "summary": "这是模拟数据。抽检发现3批次食品不合格，涉及一家生产企业和一家超市。",
+    "advice": "核对家里食品的生产企业和批号，相同批次不要再吃。",
+    "source": {
+      "media": "模拟数据",
+      "url": "https://example.org/notice",
+      "published_at": "2026-01-01"
+    },
+    "findings": [
+      {
+        "company": "模拟海味食品有限公司",
+        "food": null,
+        "problem": null
+      },
+      {
+        "company": "模拟城区惠民生鲜超市",
+        "food": "芒果",
+        "problem": "农药残留超标"
+      }
+    ]
+  },
+  "profile": {
+    "name": "模拟海味食品有限公司",
+    "failures": [
+      {
+        "food": "即食鱿鱼仔",
+        "problem": "检出禁用添加剂",
+        "url": "https://example.org/failure"
+      }
+    ],
+    "products": [
+      "烤鱼片",
+      "虾干"
+    ],
+    "products_url": "https://example.org/products",
+    "checked_at": "2026-01-01"
+  }
+}

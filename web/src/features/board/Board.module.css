@@ -1,0 +1,112 @@
+.board {
+  border-top: 1px solid var(--line-strong);
+}
+.board > div {
+  max-width: var(--page);
+  margin: 0 auto;
+  padding: 2.8rem var(--gutter);
+}
+.board h2 {
+  margin: 0;
+  font-size: 1.7rem;
+}
+.board h2 + p {
+  max-width: 44em;
+  margin: 0.4rem 0 1.4rem;
+  color: var(--ink-soft);
+}
+.board h3 {
+  margin: 0;
+  font-size: 1.15rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.board a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  overflow-wrap: anywhere;
+  text-underline-offset: 0.2em;
+}
+.board small {
+  display: block;
+  color: var(--ink-soft);
+  font-size: var(--small);
+}
+.search {
+  display: grid;
+  gap: 0.4rem;
+  max-width: 24rem;
+  font-weight: 700;
+}
+.search input {
+  width: 100%;
+  min-height: var(--tap);
+  padding: 0 0.8rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--round);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+.cards,
+.notices,
+.notices ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr));
+  gap: 1rem;
+}
+.cards > li {
+  min-width: 0;
+  padding: 1.2rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--round-lg);
+}
+.cards dl {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0.8rem 0 0;
+}
+.cards dt {
+  color: var(--ink-soft);
+  font-size: var(--small);
+}
+.cards dd {
+  margin: 0;
+}
+.more {
+  margin-top: 1.4rem;
+  padding: 0 1.4rem;
+  border: 1px solid var(--ink);
+  border-radius: var(--round);
+  background: none;
+  font-weight: 700;
+}
+.notices > li {
+  max-width: 52em;
+  padding: 1.4rem 0;
+  border-top: 1px solid var(--line-strong);
+}
+.notices p {
+  margin: 0.5rem 0 0;
+}
+.notices summary {
+  display: list-item;
+  min-height: var(--tap);
+  align-content: center;
+  font-weight: 700;
+  list-style: disclosure-closed inside;
+  cursor: pointer;
+}
+.notices details[open] > summary {
+  list-style-type: disclosure-open;
+}
+.notices ul li {
+  padding: 0.3rem 0;
+  overflow-wrap: anywhere;
+}

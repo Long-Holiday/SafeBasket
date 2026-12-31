@@ -4,6 +4,7 @@ from typing import Annotated, Protocol
 
 from pydantic import AwareDatetime, Field, TypeAdapter
 
+from safebasket.contracts.board import CompanyProfile, UndatedNotice
 from safebasket.contracts.event import CST, ActiveEvent, Article, Report
 from safebasket.contracts.output import Status
 from safebasket.contracts.reference import Contract
@@ -11,6 +12,7 @@ from safebasket.contracts.tip import HealthTip
 
 HEALTHY_FOR = timedelta(hours=24)
 MAX_TIPS = 120
+NOTICE_LIFETIME = timedelta(days=30)
 
 
 class RunMeta(Contract):
@@ -48,13 +50,33 @@ class Snapshot(Contract):
     meta: RunMeta = RunMeta()
     pending: list[Article] = []
     tips: list[HealthTip] = []
+    notices: list[UndatedNotice] = []
+    profiles: list[CompanyProfile] = []
 
     def add_tip(self, tip: HealthTip) -> None:
         self.tips = [*self.tips, tip][-MAX_TIPS:]
 
+    def add_notice(self, notice: UndatedNotice) -> None:
+        names = {finding.company for finding in notice.findings}
+        for known in self.notices:
+            shared = names & {finding.company for finding in known.findings}
+            if 2 * len(shared) >= min(len(names), len(known.findings)):
+                return
+        self.notices = [*self.notices, notice]
+
+    def add_profile(self, profile: CompanyProfile) -> None:
+        self.profiles = [*(p for p in self.profiles if p.name != profile.name), profile]
+
+    def postpone(self, articles: list[Article]) -> None:
+        self.pending = [*self.pending, *articles]
+        for article in articles:
+            self.seen.pop(article.source.key, None)
+
     def roll(self, now: datetime) -> None:
         today = now.astimezone(CST).date()
         self.seen = {k: v for k, v in self.seen.items() if v >= today}
+        self.notices = [n for n in self.notices if today - n.source.published_at <= NOTICE_LIFETIME]
+        self.profiles = [p for p in self.profiles if p.is_fresh(today)]
         if self.meta.budget_date != today:
             self.meta.budget_date = today
             self.meta.tokens = 0
@@ -73,19 +95,22 @@ class FileStore:
     def load(self) -> Snapshot:
         if not self.path.exists() or not any(self.path.iterdir()):
             return Snapshot()
-        pending, tips = self.path / "pending.json", self.path / "health_tips.json"
+
+        def optional[T](name: str, model: type[T]) -> list[T]:
+            path = self.path / name
+            adapter: TypeAdapter[list[T]] = TypeAdapter(list[model])  # type: ignore[valid-type]
+            return adapter.validate_json(path.read_bytes()) if path.exists() else []
+
         return Snapshot(
             events=TypeAdapter(list[ActiveEvent]).validate_json(
                 (self.path / "events_active.json").read_bytes()
             ),
             seen=TypeAdapter(Seen).validate_json((self.path / "url_seen.json").read_bytes()),
             meta=RunMeta.model_validate_json((self.path / "run_meta.json").read_bytes()),
-            pending=TypeAdapter(list[Article]).validate_json(pending.read_bytes())
-            if pending.exists()
-            else [],
-            tips=TypeAdapter(list[HealthTip]).validate_json(tips.read_bytes())
-            if tips.exists()
-            else [],
+            pending=optional("pending.json", Article),
+            tips=optional("health_tips.json", HealthTip),
+            notices=optional("notices.json", UndatedNotice),
+            profiles=optional("companies.json", CompanyProfile),
         )
 
     def save(self, snapshot: Snapshot) -> None:
@@ -99,4 +124,10 @@ class FileStore:
         )
         (self.path / "health_tips.json").write_bytes(
             TypeAdapter(list[HealthTip]).dump_json(snapshot.tips)
+        )
+        (self.path / "notices.json").write_bytes(
+            TypeAdapter(list[UndatedNotice]).dump_json(snapshot.notices)
+        )
+        (self.path / "companies.json").write_bytes(
+            TypeAdapter(list[CompanyProfile]).dump_json(snapshot.profiles)
         )

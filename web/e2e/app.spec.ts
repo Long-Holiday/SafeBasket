@@ -156,8 +156,8 @@ test("家人打开链接后可换地区，下次直接回到所选地区", async
   await page.goto("/?city=140100");
   await expect(page.getByRole("status").first()).toContainText("模拟演示数据");
   await page.getByRole("button", { name: /太原.*换地区/ }).click();
-  await page.getByRole("searchbox").fill("heb");
-  await page.getByRole("searchbox").press("Enter");
+  await page.getByRole("searchbox", { name: /输入城市名/ }).fill("heb");
+  await page.getByRole("searchbox", { name: /输入城市名/ }).press("Enter");
   await expect(page).toHaveURL(/city=230100/);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(verdict(harbin.daily_advice).join(""));
   await page.goto("/");
@@ -247,4 +247,17 @@ test("断网后仍能打开上次的城市并说明数据来自缓存", async ({
   await page.reload();
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   await expect(trendOf(page, food)).toBeVisible();
+});
+
+test("可按企业或食品查名单，未写日期的通告说明不计入指数", async ({ page }) => {
+  await page.goto("/?city=140100");
+  const companies = page.getByRole("region", { name: "问题企业" });
+  await companies.getByRole("searchbox").fill("芒果");
+  await expect(companies.getByRole("heading", { level: 3 })).toHaveText(["模拟城区惠民生鲜超市"]);
+  await companies.getByRole("searchbox").fill("没有这家店");
+  await expect(companies.getByRole("status")).toHaveText("名单里没有找到，不代表检测合格");
+  const notices = page.getByRole("region", { name: "未写抽检日期的通告" });
+  await expect(notices.getByText(/不计入风险指数/)).toBeVisible();
+  await notices.getByText("点名 2 家").click();
+  await expect(notices.getByText(/模拟海味食品有限公司/)).toBeVisible();
 });

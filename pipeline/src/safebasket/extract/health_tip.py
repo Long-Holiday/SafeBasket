@@ -1,15 +1,14 @@
 import json
 import logging
-import re
 from collections.abc import Callable
 from datetime import datetime
-from typing import Protocol
 
 from pydantic import Field
 
 from safebasket.contracts.reference import Contract
 from safebasket.contracts.tip import Advice, Evidence, HealthTip, Paper, Pmid, Topic
 
+from .answer import Answer, numbers, prompt_with_schema
 from .deepseek_client import InvalidExtraction, Refused, Unavailable
 
 ROTATION_SECONDS = 6 * 3600
@@ -45,10 +44,6 @@ logger = logging.getLogger(__name__)
 type Search = Callable[[str], list[Paper]]
 
 
-class Answer(Protocol):
-    def __call__[T](self, system: str, prompt: str, key: str, parse: Callable[[str], T]) -> T: ...
-
-
 class Idea(Contract):
     topic: Topic
     query: str = Field(pattern=r"^[A-Za-z-]{2,30}( [A-Za-z-]{2,30}){1,2}$")
@@ -71,20 +66,12 @@ def _dump(payload: object) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-def _prompt(template: str, model: type[Contract]) -> str:
-    return template.replace("{schema}", _dump(model.model_json_schema()))
-
-
-IDEAS_PROMPT = _prompt(IDEAS_SYSTEM, Ideas)
-TIP_PROMPT = _prompt(TIP_SYSTEM, Reply)
+IDEAS_PROMPT = prompt_with_schema(IDEAS_SYSTEM, Ideas)
+TIP_PROMPT = prompt_with_schema(TIP_SYSTEM, Reply)
 
 
 def _plain(text: str) -> str:
     return " ".join(text.split()).casefold()
-
-
-def _numbers(text: str) -> set[float]:
-    return {float(n) for n in re.findall(r"\d+(?:\.\d+)?", re.sub(r"(?<=\d),(?=\d{3})", "", text))}
 
 
 def grounded(draft: Draft, topic: str, papers: list[Paper]) -> HealthTip:
@@ -94,7 +81,7 @@ def grounded(draft: Draft, topic: str, papers: list[Paper]) -> HealthTip:
     if _plain(draft.quote) not in _plain(paper.abstract):
         raise ValueError("引文不在论文摘要中")
     advice = Advice(**draft.model_dump(include=set(Advice.model_fields)))
-    if invented := _numbers(" ".join(advice.model_dump().values())) - _numbers(paper.abstract):
+    if invented := numbers(" ".join(advice.model_dump().values())) - numbers(paper.abstract):
         raise ValueError(f"数字不在论文摘要中: {sorted(invented)}")
     return HealthTip(
         **advice.model_dump(),

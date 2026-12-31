@@ -3,13 +3,14 @@ import logging
 import os
 from collections.abc import Callable
 from contextlib import ExitStack
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import yaml
 from pydantic import TypeAdapter
 
+from .contracts.board import DemoBoard, identifiable, is_producer
 from .contracts.budget import Budget
 from .contracts.event import (
     CST,
@@ -25,12 +26,15 @@ from .contracts.event import (
 from .contracts.output import MetaPayload, Status
 from .contracts.reference import NATION, City
 from .contracts.tip import HealthTip
+from .extract.answer import Answer
+from .extract.board import Search, profile_companies, review_notice
 from .extract.deepseek_client import DeepSeek, InvalidExtraction, Refused, Unavailable
-from .extract.evidence import confirmed_no_distribution
+from .extract.evidence import confirmed_no_distribution, undated_notice
 from .extract.health_tip import discover
 from .extract.prefilter import Rules, cluster, reviewable, usable
 from .ingest.bing import Bing
 from .ingest.deepseek_fetch import DeepSeekFetch
+from .ingest.deepseek_search import DeepSeekSearch
 from .ingest.google import Google, spans
 from .ingest.literature import Literature
 from .ingest.news import Reader, collect
@@ -66,6 +70,7 @@ def process(
     enrich: Callable[[Article], Article],
     now: datetime,
     city_names: tuple[str, ...] = (),
+    undated: list[Article] | None = None,
 ) -> tuple[list[Report], Status]:
     reports: list[Report] = []
     status: Status = "healthy"
@@ -88,6 +93,7 @@ def process(
     for index, group in enumerate(groups):
         candidates = list(group)
         article: Article | None = None
+        notice: Article | None = None
         incidents: list[Incident] = []
         readable = invalid = refused = reviewed = False
         for position, original in enumerate(group[:MAX_READS_PER_GROUP]):
@@ -95,7 +101,11 @@ def process(
             if not usable(article):
                 continue
             readable = True
-            if article.source.key in state.seen or not reviewable(article, city_names):
+            if article.source.key in state.seen:
+                continue
+            if not reviewable(article, city_names):
+                if not notice and undated_notice(article):
+                    notice = article
                 continue
             try:
                 incidents = extractor.extract(article, today, known)
@@ -137,9 +147,37 @@ def process(
                 )
                 for incident in incidents
             )
+        elif notice and undated is not None:
+            undated.append(notice)
         for item in [*candidates, *group]:
             state.seen[item.source.key] = today + timedelta(days=60)
     return finish("degraded_ingest" if groups and not processed else status)
+
+
+def survey(
+    state: Snapshot,
+    reports: list[Report],
+    undated: list[Article],
+    answer: Answer,
+    search: Search,
+    today: date,
+) -> None:
+    waiting = list(undated)
+    try:
+        while waiting:
+            if notice := review_notice(answer, waiting[0]):
+                state.add_notice(notice)
+            waiting.pop(0)
+        findings = [f for notice in state.notices for f in notice.findings]
+        subjects = [s for event in [*state.events, *reports] for s in event.subjects]
+        unexplained = [f.company for f in findings if not f.food]
+        producers = [n for n in [*subjects, *(f.company for f in findings)] if is_producer(n)]
+        names = filter(identifiable, [*unexplained, *producers])
+        for profile in profile_companies(answer, search, names, state.profiles, today):
+            state.add_profile(profile)
+    except Unavailable as exc:
+        logger.warning("Company survey interrupted: %s", exc)
+        state.postpone(waiting)
 
 
 def allowance(name: str) -> float:
@@ -155,7 +193,7 @@ def gather(
     record_dir: Path | None = None,
     replay: Replay | None = None,
 ) -> tuple[list[Report], Status]:
-    recorder = literature = None
+    recorder = literature = search = None
     budget = Budget(allowance("MAX_DAILY_COST_CNY"), state.meta.estimated_cny)
     with ExitStack() as stack:
         if replay:
@@ -185,6 +223,7 @@ def gather(
                 recorder.start(now, state, len(rules.queries) * len(windows), failures, hours)
             else:
                 articles, failures = collect(*feeds)
+            search = DeepSeekSearch(client, os.environ["DEEPSEEK_API_KEY"], budget)
             fallback = DeepSeekFetch(client, os.environ["DEEPSEEK_API_KEY"], budget)
             reader = Reader(client, google, bing, fallback, recorder.page if recorder else None)
         extractor: DeepSeek | Replay
@@ -231,7 +270,8 @@ def gather(
             "RSS: %s articles, %s clusters, %s failed groups", len(articles), len(groups), failures
         )
         locations = tuple(name for city in cities.values() for name in (city.short, *city.counties))
-        reports, status = process(groups, state, extractor, enrich, now, locations)
+        undated: list[Article] = []
+        reports, status = process(groups, state, extractor, enrich, now, locations, undated)
         if record_dir:
             (record_dir / "reports.json").write_bytes(TypeAdapter(list[Report]).dump_json(reports))
         if status == "healthy" and (failures or reader.failures >= 5):
@@ -241,6 +281,10 @@ def gather(
                 tip := discover(extractor.answer, literature.search, state.tips, now)
             ):
                 state.add_tip(tip)
+            if search:
+                survey(
+                    state, reports, undated, extractor.answer, search, now.astimezone(CST).date()
+                )
             state.meta.tokens = extractor.tokens
             state.meta.estimated_cny = budget.spent
         else:
@@ -304,6 +348,10 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
     if args.simulation:
         sample = Path(__file__).with_name("health_tip.json").read_bytes()
         state.add_tip(HealthTip.model_validate_json(sample))
+        demo = DemoBoard.model_validate_json(Path(__file__).with_name("board.json").read_bytes())
+        demo.notice.source.published_at = today
+        state.add_notice(demo.notice)
+        state.add_profile(demo.profile)
         alert = Alert.model_validate_json(Path(__file__).with_name("harbin.json").read_bytes())
         source = Source(media="模拟数据", url="https://example.org/simulation", published_at=today)
         report = Report(
@@ -381,7 +429,16 @@ def run(args: argparse.Namespace, now: datetime) -> MetaPayload:
         ) as snapshot,
     ):
         latest = state.tips[-1] if state.tips else None
-        emit(Path(tmp), meta, set(cities), visible, forecast.compute(visible), latest)
+        emit(
+            Path(tmp),
+            meta,
+            set(cities),
+            visible,
+            forecast.compute(visible),
+            latest,
+            state.notices,
+            state.profiles,
+        )
         FileStore(Path(snapshot)).save(state)
         if not args.dry_run:
             install(Path(tmp), out)

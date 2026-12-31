@@ -4,6 +4,7 @@ from datetime import timedelta
 from itertools import chain
 from pathlib import Path
 
+from safebasket.contracts.board import BoardPayload, CompanyProfile, UndatedNotice
 from safebasket.contracts.event import ActiveEvent
 from safebasket.contracts.output import (
     TODAY,
@@ -24,6 +25,8 @@ from safebasket.contracts.output import (
 )
 from safebasket.contracts.reference import City
 from safebasket.contracts.tip import HealthTip, TipPayload
+
+from .board import companies
 
 
 def band(score: int) -> Band:
@@ -93,6 +96,8 @@ def emit(
     events: list[ActiveEvent],
     results: Iterable[tuple[City, dict[str, Series], dict[str, Trace]]],
     tip: HealthTip | None,
+    notices: list[UndatedNotice],
+    profiles: list[CompanyProfile],
 ) -> None:
     (out / "cities").mkdir()
     version = dict(Version(anchor_date=meta.anchor_date, data_version=meta.data_version))
@@ -138,5 +143,11 @@ def emit(
     widest = dict(sorted(timeline.items(), key=lambda item: (-len(item[1]), item[0])))
     write(out / "timeline.json", TimelinePayload(**version, dates=dates, scores=widest))
     write(out / "events.json", EventsPayload(**version, events=digests))
+    board = BoardPayload(
+        **version,
+        notices=sorted(notices, key=lambda n: (n.source.published_at, n.title), reverse=True),
+        companies=companies(events, notices, profiles),
+    )
+    write(out / "board.json", board)
     write(out / "health_tip.json", TipPayload(**version, tip=tip))
     write(out / "meta.json", meta)
