@@ -147,10 +147,16 @@ test("未配置 Key 或 SDK 不可用时，排行仍可用且不触发 CSP", asy
     if (message.text().includes("Content Security Policy")) errors.push(message.text());
   });
   await page.goto("/?city=140100");
-  await page.getByRole("heading", { name: "全国正在发生什么" }).scrollIntoViewIfNeeded();
-  await expect(page.getByText(/未配置腾讯地图 Key|腾讯地图加载失败/)).toBeVisible();
-  await page.getByRole("button", { name: /哈尔滨.*黑龙江/ }).click();
-  await expect(page.getByRole("button", { name: "看哈尔滨的买菜建议" })).toBeVisible();
+  for (const [title, outcome] of [
+    ["全国正在发生什么", page.getByRole("button", { name: "看哈尔滨的买菜建议" })],
+    ["问题企业", page.getByRole("status").filter({ hasText: "哈尔滨：1 家" })],
+  ] as const) {
+    const section = page.getByRole("region", { name: title, exact: true });
+    await section.scrollIntoViewIfNeeded();
+    await expect(section.getByText(/未配置腾讯地图 Key|腾讯地图加载失败/)).toBeVisible();
+    await section.getByRole("button", { name: /哈尔滨.*黑龙江/ }).click();
+    await expect(outcome).toBeVisible();
+  }
   expect(errors).toEqual([]);
 });
 
