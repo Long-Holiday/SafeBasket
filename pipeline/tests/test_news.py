@@ -109,6 +109,31 @@ def test_raw_page_is_archived_for_later_reprocessing(tmp_path):
     assert gzip.decompress((recorder.pages / row["file"]).read_bytes()) == page
 
 
+@pytest.mark.parametrize("host", ["www.msn.com", "www.msn.cn"])
+def test_msn_story_is_read_from_its_content_feed(host, tmp_path):
+    story = "山东省市场监督管理局发布通告，本次监督抽检发现26批次食品不合格，已责令召回下架。"
+    url = f"https://{host}/zh-cn/money/%E9%80%9A%E7%94%A8/title/ar-AA2kAtvS"
+    asked = []
+
+    def handler(request):
+        asked.append(str(request.url))
+        return httpx.Response(200, json={"body": f"<p>{story}</p>"})
+
+    recorder = Recorder(tmp_path / "run")
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert download(client, url, recorder.page) == (url, story)
+    assert asked == ["https://assets.msn.com/content/view/v2/Detail/zh-cn/AA2kAtvS"]
+    assert json.loads((recorder.path / "pages.jsonl").read_text())["url"] == asked[0]
+
+
+@pytest.mark.parametrize("reply", ["{}", "not json"])
+def test_msn_story_without_text_stays_empty(reply):
+    url = "https://www.msn.com/zh-cn/news/title/ar-AA2kAtvS"
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, text=reply))
+    with httpx.Client(transport=transport) as client:
+        assert download(client, url) == (url, "")
+
+
 def test_evidence_gates(alert, article, refs, now):
     def parse():
         return extract_one(alert, article, refs, now)

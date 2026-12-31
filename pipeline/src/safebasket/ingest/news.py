@@ -12,6 +12,7 @@ import httpx
 
 from safebasket.contracts.event import MAX_TEXT_CHARS, Article, Source, clean_url
 
+from . import msn
 from .bing import Bing
 from .feed import parse_rss
 from .google import HOST, Google, legacy
@@ -74,7 +75,23 @@ def public_url(url: str) -> str:
     return url
 
 
+def readable(page: bytes) -> str:
+    from trafilatura import extract
+
+    return extract(page, include_comments=False, favor_precision=True) or ""
+
+
+def download_msn(client: httpx.Client, source: str, keep: PageSink | None) -> str:
+    response = client.get(source)
+    response.raise_for_status()
+    if keep:
+        keep(source, response.content)
+    return readable(msn.document(response.content))
+
+
 def download(client: httpx.Client, url: str, keep: PageSink | None = None) -> tuple[str, str]:
+    if source := msn.content_url(url):
+        return url, download_msn(client, source, keep)
     for _ in range(4):
         url = public_url(url)
         with client.stream("GET", url, follow_redirects=False) as response:
@@ -93,10 +110,7 @@ def download(client: httpx.Client, url: str, keep: PageSink | None = None) -> tu
                 return url, ""
             if keep:
                 keep(url, bytes(payload))
-            from trafilatura import extract
-
-            text = extract(bytes(payload), include_comments=False, favor_precision=True) or ""
-            return url, text
+            return url, readable(bytes(payload))
     return url, ""
 
 
